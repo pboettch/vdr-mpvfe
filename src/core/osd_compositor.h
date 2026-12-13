@@ -20,6 +20,12 @@ public:
     uint8_t layer = 0;
     uint8_t flags = 0;
     ArgbImage img;
+    // ARGB windows are a canvas of the OSD size; every ARGB command paints
+    // its rectangle into it (partial updates), as xineliboutput's own
+    // client does. Palette commands replace the window.
+    bool canvas = false;
+    bool canvas_reset = false;  // OSD_Size seen: next ARGB update starts clean
+    int px1 = 0, py1 = 0, px2 = 0, py2 = 0;  // canvas: union of painted areas
   };
 
   // Apply one command. Returns true if the visible OSD changed.
@@ -48,6 +54,8 @@ public:
   VideoWindow video_window() const { return video_window_; }
 
 private:
+  bool paint_argb(const OsdCommand &cmd, std::string *error);
+
   int width_  = 720;
   int height_ = 576;
   std::map<int, Window> windows_;

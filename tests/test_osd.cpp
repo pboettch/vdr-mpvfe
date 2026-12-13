@@ -129,15 +129,51 @@ TEST(compositor_clips_to_canvas)
   CHECK_EQ(img.at(49, 49), 0xffffffffu);
 }
 
-TEST(compositor_refresh_without_data_moves_window)
+TEST(compositor_refresh_without_data_moves_palette_window)
 {
   OsdCompositor c;
-  c.apply(make_argb_window(1, 0, 0, 4, 4, 0xff112233));
-  OsdCommand mv = simple(OsdCmdId::SetArgbRle, 1, 4, 4);
+  OsdCommand w = make_argb_window(1, 0, 0, 4, 4, 0xff112233);
+  // same bitmap as a LUT8 window (palette types replace the window)
+  w.hdr.cmd = OsdCmdId::SetLut8;
+  w.palette = {0x22, 0x33, 0x11, 0xff};  // g b r a
+  w.hdr.colors = 1;
+  w.data.assign(16, 0);
+  w.hdr.datalen = 16;
+  CHECK(c.apply(w));
+  OsdCommand mv = simple(OsdCmdId::SetLut8, 1, 4, 4);
   mv.hdr.x = 10;
   CHECK(c.apply(mv));
   CHECK_EQ(c.windows().at(1).x, 10);
   CHECK_EQ(c.windows().at(1).img.at(0, 0), 0xff112233u);
+}
+
+TEST(compositor_argb_updates_are_partial)
+{
+  // VDR menus redraw only the changed lines: earlier content must stay
+  OsdCompositor c;
+  c.apply(simple(OsdCmdId::Size, 0, 200, 100));
+  CHECK(c.apply(make_argb_window(0, 10, 10, 100, 50, 0xff0000ff)));   // menu
+  CHECK(c.apply(make_argb_window(0, 10, 30, 100, 10, 0xffffff00)));   // one line
+  auto img = c.compose();
+  CHECK_EQ(img.at(20, 15), 0xff0000ffu);  // untouched part
+  CHECK_EQ(img.at(20, 35), 0xffffff00u);  // updated line
+  CHECK_EQ(img.at(150, 80), 0u);
+  int x, y, w, h;
+  CHECK(c.bounds(x, y, w, h));
+  CHECK_EQ(x, 10); CHECK_EQ(y, 10); CHECK_EQ(w, 100); CHECK_EQ(h, 50);
+  // an update replaces pixels (a transparent rect punches a hole)
+  c.apply(make_argb_window(0, 10, 10, 5, 5, 0x00000000));
+  CHECK_EQ(c.compose().at(12, 12), 0u);
+  // refresh-close keeps it, real close drops the canvas
+  CHECK(!c.apply(simple(OsdCmdId::Close, 0, 0, 0, OSDFLAG_REFRESH)));
+  CHECK(c.apply(simple(OsdCmdId::Close, 0)));
+  CHECK(c.apply(make_argb_window(0, 50, 50, 5, 5, 0xff00ff00)));
+  CHECK_EQ(c.compose().at(20, 15), 0u);
+  // OSD_Size starts a fresh canvas with the next update
+  c.apply(simple(OsdCmdId::Size, 0, 200, 100));
+  CHECK_EQ(c.compose().at(52, 52), 0xff00ff00u);  // still shown until then
+  c.apply(make_argb_window(0, 0, 0, 1, 1, 0xffffffff));
+  CHECK_EQ(c.compose().at(52, 52), 0u);
 }
 
 TEST(compositor_bad_bitmap_reports_error)

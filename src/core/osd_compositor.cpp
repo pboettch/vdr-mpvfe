@@ -60,13 +60,17 @@ bool OsdCompositor::apply(const OsdCommand &c, std::string *error)
   case OsdCmdId::Nop:
     return false;
 
-  case OsdCmdId::Size:
+  case OsdCmdId::Size: {
+    auto it = windows_.find(h.wnd);
+    if (it != windows_.end() && it->second.canvas)
+      it->second.canvas_reset = true;
     if (h.w > 0 && h.h > 0 && (h.w != width_ || h.h != height_)) {
       width_  = h.w;
       height_ = h.h;
       return true;
     }
     return false;
+  }
 
   case OsdCmdId::Close:
     if (h.flags & OSDFLAG_REFRESH)
@@ -91,6 +95,9 @@ bool OsdCompositor::apply(const OsdCommand &c, std::string *error)
         *error = "OSD window handle out of range";
       return false;
     }
+    bool argb = h.cmd == OsdCmdId::SetArgb || h.cmd == OsdCmdId::SetArgbRle;
+    if (argb && c.hdr.has_data && !c.data.empty())
+      return paint_argb(c, error);
     Window win;
     if (!c.hdr.has_data || c.data.empty()) {
       // refresh without bitmap: keep pixels, update placement
@@ -98,6 +105,12 @@ bool OsdCompositor::apply(const OsdCommand &c, std::string *error)
       if (it == windows_.end())
         return false;
       win = it->second;
+      if (win.canvas) {  // canvas stays where it is
+        win.layer = h.layer;
+        win.flags = h.flags;
+        windows_[h.wnd] = std::move(win);
+        return true;
+      }
     } else if (!decode_window(c, win.img, error)) {
       return false;
     }
@@ -114,6 +127,46 @@ bool OsdCompositor::apply(const OsdCommand &c, std::string *error)
   return false;
 }
 
+bool OsdCompositor::paint_argb(const OsdCommand &c, std::string *error)
+{
+  const auto &h = c.hdr;
+  ArgbImage rect;
+  if (!decode_window(c, rect, error))
+    return false;
+  Window &win = windows_[h.wnd];
+  if (!win.canvas || win.canvas_reset || win.img.w != width_ || win.img.h != height_) {
+    win.img          = ArgbImage(width_, height_);  // transparent
+    win.canvas       = true;
+    win.canvas_reset = false;
+    win.px1 = win.py1 = win.px2 = win.py2 = 0;
+  }
+  int x1 = std::max(0, int(h.x)), y1 = std::max(0, int(h.y));
+  int x2 = std::min(win.img.w, h.x + rect.w), y2 = std::min(win.img.h, h.y + rect.h);
+  if (x2 > x1 && y2 > y1) {
+    if (win.px2 <= win.px1) {
+      win.px1 = x1; win.py1 = y1; win.px2 = x2; win.py2 = y2;
+    } else {
+      win.px1 = std::min(win.px1, x1); win.py1 = std::min(win.py1, y1);
+      win.px2 = std::max(win.px2, x2); win.py2 = std::max(win.py2, y2);
+    }
+  }
+  win.x     = 0;
+  win.y     = 0;
+  win.layer = h.layer;
+  win.flags = h.flags;
+  for (int y = 0; y < rect.h; y++) {
+    int cy = h.y + y;
+    if (cy < 0 || cy >= win.img.h)
+      continue;
+    for (int x = 0; x < rect.w; x++) {
+      int cx = h.x + x;
+      if (cx >= 0 && cx < win.img.w)
+        win.img.at(cx, cy) = rect.at(x, y);  // replace, not blend
+    }
+  }
+  return true;
+}
+
 void OsdCompositor::clear()
 {
   windows_.clear();
@@ -125,6 +178,15 @@ bool OsdCompositor::bounds(int &bx, int &by, int &bw, int &bh) const
   int x1 = width_, y1 = height_, x2 = 0, y2 = 0;
   for (const auto &kv : windows_) {
     const auto &w = kv.second;
+    if (w.canvas) {
+      if (w.px2 <= w.px1)
+        continue;
+      x1 = std::min(x1, w.px1);
+      y1 = std::min(y1, w.py1);
+      x2 = std::max(x2, std::min(width_, w.px2));
+      y2 = std::max(y2, std::min(height_, w.py2));
+      continue;
+    }
     x1 = std::min(x1, std::max(0, w.x));
     y1 = std::min(y1, std::max(0, w.y));
     x2 = std::max(x2, std::min(width_, w.x + w.img.w));
