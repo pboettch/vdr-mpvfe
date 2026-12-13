@@ -232,6 +232,7 @@ class MockVdr:
         self.offset = 0           # read position in the current channel file
         self.trick = 0            # 0 = normal play, +1 fast forward, -1 fast rewind
         self.trick_idx = 0
+        self.trick_eof = False    # rewind reached the first keyframe
         self.stc_event = threading.Event()
         self.last_stc = None
         self.poll_until = 0
@@ -368,7 +369,10 @@ class MockVdr:
                 if self._switched:
                     self.offset = 0
                     self._switched = False
-                if self.trick:
+                if self.trick and self.trick_eof:
+                    data = b""
+                    wait = 0.02
+                elif self.trick:
                     # one I-frame every 250 ms, in trick direction, no audio
                     data = ch.iframe(self.trick_idx)
                     self.send_data(self.pos, data)
@@ -376,6 +380,11 @@ class MockVdr:
                     nxt = self.trick_idx + self.trick
                     if 0 <= nxt < len(ch.keyframes):
                         self.trick_idx = nxt
+                    elif self.trick < 0:
+                        # VDR at the start of a recording: nothing more to
+                        # send, wait until the client shows the first frame
+                        self.trick_eof = True
+                        threading.Thread(target=self.rewind_eof, daemon=True).start()
                     data = b""
                     wait = 0.25
                 elif self.paused:
@@ -502,9 +511,40 @@ class MockVdr:
                           key=lambda i: abs(ch.keyframes[i][0] - stc))
             self.trick_idx = idx
             self.trick = direction
+            self.trick_eof = False
             self.clear()
             self.broadcast("TRICKSPEED -12 Backwards")
         self.event("trick", direction=direction, pts=ch.keyframes[idx][0])
+
+    def rewind_eof(self):
+        """cDvbPlayer::Action at the start of a recording in fast rewind:
+        poll the STC (in a tight loop) until it is at the first frame, or
+        has not changed for 3 s, then Empty() + play from there."""
+        self.event("rewind_eof")
+        last, stuck, reason = None, None, None
+        while not self.stop and self.trick < 0 and self.trick_eof:
+            stc = self.get_stc(0.5)
+            with self.lock:
+                ch = self.channels[self.cur]
+                idx = None
+                if stc is not None and stc >= 0:
+                    idx = min(range(len(ch.keyframes)),
+                              key=lambda i: abs(ch.keyframes[i][0] - stc))
+            now = time.time()
+            if stc != last:
+                stuck = None
+            elif stuck is None:
+                stuck = now
+            elif now - stuck > 3:
+                reason = "stuck"
+            last = stc
+            if idx is not None and idx <= 0:
+                reason = "first frame"
+            if reason:
+                self.event("rewind_eof_play", reason=reason, stc=stc)
+                self.resume_play()
+                return
+            time.sleep(0.01)
 
     def resume_play(self):
         """VDR: Empty() asks the STC and continues at the nearest frame."""
@@ -516,6 +556,7 @@ class MockVdr:
                 idx = min(range(len(ch.keyframes)),
                           key=lambda i: abs(ch.keyframes[i][0] - stc))
             self.trick = 0
+            self.trick_eof = False
             self.broadcast("TRICKSPEED 1")
             self.clear()
             self.offset = ch.keyframes[idx][1]

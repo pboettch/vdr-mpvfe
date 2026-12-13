@@ -125,8 +125,10 @@ int main(int argc, char **argv)
       ever_connected = true;
       player.show_message("", 1);
       conn.start();
-      while (!stop && conn.alive())
+      while (!stop && conn.alive()) {
         wait(200);
+        session.tick();
+      }
       if (stop)
         break;
       std::string why = conn.last_error();

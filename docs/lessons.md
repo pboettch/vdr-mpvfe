@@ -36,10 +36,21 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   32 bit PTS)** with the PTS of the first PES with a PTS in each frame's data (`TsGetPts`, any
   PID; each keyframe of a TS recording starts with PAT, PMT, then video). `FindIndex` returns the
   entry closest to the STC, or the last result when the list is empty.
-- **At the end of a recording during fast forward VDR sets `eof` and polls GETSTC in a tight loop**
-  (thousands of queries in seconds) until the frontend has shown the last frame. A test that
-  starts near the end of a recording measures this, not normal resume behaviour: start test
-  replays in the middle (`PLAY <n> 0:20:00`).
+- **At the start or end of a recording in trick play VDR stops sending and polls GETSTC in a
+  tight loop** (`cDvbPlayer::Action`, "Handle hitting begin/end of recording"; thousands of
+  queries). Rewinding, it switches to play when the STC maps to the first frame or has not
+  changed for 3 s (`MAXSTUCKATEOF`), then `Empty()` resumes at the frame nearest the STC;
+  fast forward stops replay when the last frame is reported. Keys react late while it polls.
+  So the frontend must show (and report) the last picture it was sent without more data
+  following: see "the last trick pictures" below. Test resume behaviour in the middle of a
+  recording (`PLAY <n> 0:20:00`), and the start/end separately.
+- **The plugin can be left in live mode during a replay** (seen once, 2026-12-13): an SVDRP
+  `PLAY` while another replay ran gave `LIVE 1` right after the new replay started (the plugin
+  derives the mode from VDR's ChannelSwitch/Replaying status messages, `device.c`). In live
+  mode the server does not pace replay by the clients' buffers: it sent minutes of the
+  recording within seconds, dropped what did not fit ("Packet corrupt" in mpv) and dropped the
+  client after ~1000 overflows (`backgroundwriter.c`). A client cannot repair that. A client
+  connecting sees the mode in the `LIVE 0/1` line of its handshake.
 - **On connect the server re-sends only part of an open menu** (whatever it redraws next).
   vdr-sxfe gets the same; not a client problem.
 - **True-colour OSDs are partial updates.** VDR skins redraw only the changed lines (e.g. two
@@ -80,6 +91,14 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   headers (fixed width, rewritten in place, checked for emulation prevention) makes them count
   up. Broadcast streams use open GOPs (non-IDR keyframes with recovery points); with those, even
   fast forward fails without renumbering.
+- **The last trick pictures are held back until more data follows**: lavf's TS demuxer
+  completes a video PES (length 0, unbounded) only when the next one starts, and mpv shows a
+  frame only when the next one is queued, so the picture on screen was 3 pictures behind the
+  last one received. During trick play that only delays the position; at the start of a
+  recording, where nothing follows, the first frame was never shown and VDR resumed after 3 s
+  from the wrong frame. The session ends the stream after 0.5 s without trick data
+  (`Session::tick`); at EOF mpv shows everything it holds and stays on the last picture
+  (`keep-open`, with `keep-open-pause=no` so that a following stream plays).
 - **DTS must equal PTS for retimed trick pictures**: keeping the original PTS-DTS offset makes
   DTS go backwards between the second field of one picture and the next picture.
 - **MP2 audio is opened with the `mp3float` decoder** (stream type 0x03 maps to MP3 without full

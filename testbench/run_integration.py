@@ -13,6 +13,9 @@ the mock server, drives it with scripted key presses and checks the result:
   * trick play: fast forward and fast rewind show pictures, the position
     reported to the server (GETSTC) runs in the trick direction, and replay
     resumes where the trick play got to
+  * fast rewind into the start of the recording: the client reports the
+    first frame soon after the server stops sending, so replay continues
+    at the start (VDR waits up to 3 s for it, then resumes elsewhere)
   * Escape closes the client (as vdr-sxfe); with --no-hotkeys it goes to VDR
 
 Usage: run_integration.py <vdr-mpvfe binary> [media dir]
@@ -50,6 +53,41 @@ def start_mock(media, work, name):
     mock.kill()
     mock.wait()
     fail("mock server %s did not start" % name)
+
+
+def check_rewind_to_start(client, media, work):
+    """Fast rewind until the first keyframe: like VDR, the mock then stops
+    sending and polls GETSTC until the first frame is reported (or the
+    position has not moved for 3 s)."""
+    mock, port, mock_log = start_mock(media, work, "rewind-start")
+    try:
+        with open(os.path.join(work, "rewind-start-client.log"), "w") as log:
+            rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
+                                  "-vv", "--no-reconnect", "--exit-after", "11",
+                                  "--script-keys", "sleep:3000,REWIND,sleep:6000"]
+                                 + os.environ.get("VDRFE_ARGS", "").split(),
+                                 stdout=log, stderr=subprocess.STDOUT, timeout=60)
+    finally:
+        mock.terminate()
+        mock.wait()
+    if rc != 0:
+        fail("rewind to start: client exit code %d" % rc)
+    events = [json.loads(l) for l in open(mock_log)]
+    eof = [e for e in events if e["ev"] == "rewind_eof"]
+    play = [e for e in events if e["ev"] == "rewind_eof_play"]
+    resume = [e for e in events if e["ev"] == "resume"]
+    if not eof:
+        fail("rewind to start: the rewind did not reach the start")
+    if not play:
+        fail("rewind to start: replay did not continue")
+    waited = play[0]["t"] - eof[0]["t"]
+    if play[0]["reason"] != "first frame":
+        fail("rewind to start: first frame never reported, VDR gave up after %.1f s "
+             "(last STC %s)" % (waited, play[0]["stc"]))
+    if waited > 2:
+        fail("rewind to start: first frame reported only after %.1f s" % waited)
+    print("rewind to start: first frame after %.2f s, resumed at pts %s" %
+          (waited, resume[0]["pts"] if resume else None))
 
 
 def check_escape(client, media, work, hotkeys):
@@ -236,6 +274,7 @@ def main():
     if errors:
         fail("errors in client log: %s" % errors[:3])
     # --- Escape
+    check_rewind_to_start(client, media, work)
     check_escape(client, media, work, hotkeys=True)
     check_escape(client, media, work, hotkeys=False)
 

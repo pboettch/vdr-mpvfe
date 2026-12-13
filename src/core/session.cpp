@@ -336,6 +336,14 @@ void Session::handle_frame(DataFrame &&f)
     }
     curpos_ = f.pos + f.payload.size();
     stats_.bytes += f.payload.size();
+    if (!f.payload.empty()) {
+      last_data_ = std::chrono::steady_clock::now();
+      if (ended_gen_ == gen_) {
+        // tick() ended the stream for lack of data, but more came
+        log(2, "trick play data after the end of the stream: reopening");
+        restart_locked();
+      }
+    }
     if (!stream_started_ && !f.payload.empty()) {
       stream_started_ = true;
       PayloadKind k   = classify_payload(f.payload.data(), f.payload.size());
@@ -393,6 +401,19 @@ void Session::handle_frame(DataFrame &&f)
   if (!psi.empty())
     player_.write(gen, psi.data(), psi.size());
   player_.write(gen, f.payload.data(), f.payload.size());
+}
+
+void Session::tick(std::chrono::steady_clock::time_point now)
+{
+  std::lock_guard<std::mutex> lk(mutex_);
+  if (!retime_.active() || !stream_started_ || ended_gen_ == gen_)
+    return;
+  if (now - last_data_ < std::chrono::milliseconds(kTrickIdleMs))
+    return;
+  ended_gen_ = gen_;
+  log(2, "no trick play data for " + std::to_string(kTrickIdleMs) +
+             " ms: ending the stream to show the last pictures");
+  player_.end_stream(gen_);
 }
 
 } // namespace vdrfe

@@ -18,6 +18,7 @@ struct FakePlayer : IPlayer {
   bool trick = false, iframes = false, still = false, live = false, deint = false;
   int volume = -1, delay = 0, audio_pid = -1, osd_changes = 0, drain_result = 0;
   int64_t stc_value = 900000;
+  std::vector<uint64_t> ended;
 
   uint64_t restart_stream(const std::vector<uint8_t> &prefix) override
   {
@@ -34,6 +35,7 @@ struct FakePlayer : IPlayer {
   }
   void set_playback(double s, bool t, bool i) override { speed = s; trick = t; iframes = i; }
   void set_still(bool s) override { still = s; }
+  void end_stream(uint64_t g) override { ended.push_back(g); }
   void set_live(bool l) override { live = l; }
   void set_volume(int v) override { volume = v; }
   void set_audio_delay_ms(int ms) override { delay = ms; }
@@ -316,4 +318,46 @@ TEST(session_osd_updates_notify_player)
   int w = 0;
   f.s.with_osd([&](OsdCompositor &c) { w = c.width(); });
   CHECK_EQ(w, 1920);
+}
+
+TEST(session_trick_play_ends_stream_when_data_stops)
+{
+  // At the start of a recording (rewind) VDR sends nothing more and waits
+  // until the frontend reports the first frame; mpv shows the last
+  // pictures only at the end of the stream.
+  Fixture f;
+  f.frame(0, psi_header());
+  f.s.handle_line("DISCARD 376 0");
+  f.s.handle_line("TRICKSPEED -12 Backwards");
+  auto now = std::chrono::steady_clock::now();
+  f.s.tick(now + std::chrono::seconds(5));  // empty stream: left alone
+  CHECK(f.player.ended.empty());
+  uint64_t pos = 376;
+  for (int i = 0; i < 3; i++) {
+    f.frame(pos, video_pes(900000 - i * 180000));
+    pos += 188;
+  }
+  now = std::chrono::steady_clock::now();
+  f.s.tick(now + std::chrono::milliseconds(100));  // still coming
+  CHECK(f.player.ended.empty());
+  f.s.tick(now + std::chrono::milliseconds(Session::kTrickIdleMs + 50));
+  CHECK_EQ(f.player.ended.size(), size_t(1));
+  CHECK_EQ(f.player.ended[0], f.player.gen);
+  f.s.tick(now + std::chrono::seconds(5));  // once
+  CHECK_EQ(f.player.ended.size(), size_t(1));
+  // the last picture is reported, as VDR needs it
+  f.player.stc_value = 900000 + 2 * 3600;
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 540000"));
+  // more data after all: a new stream, not lost data
+  uint64_t g = f.player.gen;
+  f.frame(pos, video_pes(360000));
+  CHECK(f.player.gen != g);
+  CHECK(!f.player.data.empty());
+  // normal play is never ended
+  f.s.handle_line("TRICKSPEED 1");
+  f.s.handle_line("DISCARD 5000 0");
+  f.frame(5000, video_pes(1));
+  f.s.tick(std::chrono::steady_clock::now() + std::chrono::seconds(5));
+  CHECK_EQ(f.player.ended.size(), size_t(1));
 }

@@ -93,6 +93,9 @@ bool MpvPlayer::init(std::string &error)
   opt("idle", "yes");
   opt("force-window", "yes");
   opt("keep-open", "always");
+  // stay on the last picture without pausing: a stream ended by the
+  // session (trick play) may be followed by a new one that must play
+  opt("keep-open-pause", "no");
   opt("input-default-bindings", "no");
   opt("input-vo-keyboard", "yes");
   opt("input-cursor", "yes");

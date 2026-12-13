@@ -11,6 +11,7 @@
 #include "ts_psi.h"
 #include "ts_retime.h"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -41,6 +42,10 @@ public:
   // tracks disabled.
   virtual void set_playback(double speed, bool trick, bool iframes) = 0;
   virtual void set_still(bool still) = 0;
+  // End stream generation `gen` once its queued data has been played: the
+  // demuxer and decoder then hand out the pictures they still hold, and
+  // the last one stays on screen.
+  virtual void end_stream(uint64_t gen) = 0;
   virtual void set_live(bool live) = 0;
   virtual void set_volume(int percent) = 0;
   virtual void set_audio_delay_ms(int ms) = 0;
@@ -93,6 +98,14 @@ public:
   struct Stats {
     uint64_t frames = 0, bytes = 0, dropped = 0, discards = 0, osd_cmds = 0;
   };
+  // Call regularly (every ~200 ms). In I-frame trick play, ends the
+  // player's stream when the server has sent nothing for kTrickIdleMs:
+  // the demuxer and mpv hold back the last pictures until more data
+  // follows, which never comes at the start or end of a recording, where
+  // VDR waits for the frontend to report the last picture (lessons.md).
+  void tick(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+  static constexpr int kTrickIdleMs = 500;
+
   Stats stats() const
   {
     std::lock_guard<std::mutex> lk(mutex_);
@@ -122,6 +135,8 @@ private:
   TsPsiCache psi_;
   TsRetimer  retime_;             // I-frame trick mode timestamps
   bool       iframe_mode_ = false;
+  std::chrono::steady_clock::time_point last_data_{};  // last stream data
+  uint64_t   ended_gen_   = UINT64_MAX;  // generation ended by tick()
   int64_t    last_stc_    = -1;  // last position reported to the server  // last set_playback(..., iframes)
   int      audio_pid_     = -1;
   Stats    stats_;

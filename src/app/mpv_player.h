@@ -50,6 +50,7 @@ public:
   bool     write(uint64_t gen, const uint8_t *data, size_t len) override;
   void     set_playback(double speed, bool trick, bool iframes) override;
   void     set_still(bool still) override;
+  void     end_stream(uint64_t gen) override { buffer_.set_eof(gen); }
   void     set_live(bool live) override;
   void     set_volume(int percent) override;
   void     set_audio_delay_ms(int ms) override;

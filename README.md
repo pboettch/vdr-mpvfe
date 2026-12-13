@@ -180,7 +180,7 @@ ctest --test-dir build --output-on-failure
   checks handshake, keys, video after channel switches, audio track
   following, the OSD pixels, and fast forward/rewind: pictures are shown,
   the position reported to the server follows them and replay resumes
-  there. The HD test channel uses open GOPs (non-IDR keyframes) like
+  there, also when rewinding into the start of the recording. The HD test channel uses open GOPs (non-IDR keyframes) like
   broadcasts. Needs Python 3, Pillow and ffmpeg.
 
 The mock server is also handy for development without a VDR:
