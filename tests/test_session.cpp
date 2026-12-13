@@ -14,6 +14,7 @@ struct FakePlayer : IPlayer {
   std::vector<uint8_t> last_prefix;
   int restarts = 0;
   double speed = 1;
+  bool pes = false;
   bool trick = false, iframes = false, still = false, live = false, deint = false;
   int volume = -1, delay = 0, audio_pid = -1, osd_changes = 0, drain_result = 0;
   int64_t stc_value = 900000;
@@ -39,6 +40,7 @@ struct FakePlayer : IPlayer {
   void set_deinterlace(bool on) override { deint = on; }
   void set_no_video(bool) override {}
   void set_audio_pid(int pid) override { audio_pid = pid; }
+  void set_stream_format(bool p) override { pes = p; }
   int64_t stc() override { return stc_value; }
   int drain(int) override { return drain_result; }
   void osd_changed() override { osd_changes++; }
@@ -133,6 +135,52 @@ TEST(session_iframe_trick_mode_retimes_and_reports_real_stc)
   // normal play data is not touched
   f.frame(2000, video_pes(555555));
   CHECK_EQ(TsRetimer::read_ts(&f.player.data[376 + 13]), 555555);
+}
+
+TEST(session_old_pes_recording_after_live_ts)
+{
+  // live TV is TS; replay of a pre-2009 recording sends bare PES packets
+  auto pes = [](int64_t pts) {
+    std::vector<uint8_t> p = {0, 0, 1, 0xe0, 0, 108, 0x80, 0x80, 5};
+    p.resize(14);
+    TsRetimer::write_ts(&p[9], 2, pts);
+    p.resize(114, 0x55);
+    return p;
+  };
+  Fixture f;
+  f.frame(0, psi_header());
+  f.s.handle_line("DISCARD 376 0");
+  int restarts = f.player.restarts;
+  f.frame(376, pes(800000));
+  // the player is told and reopens the stream before the data goes in
+  CHECK(f.player.pes);
+  CHECK_EQ(f.player.restarts, restarts + 1);
+  // no PAT/PMT put in front of PES data, timestamps untouched
+  CHECK_EQ(f.player.data.size(), size_t(114));
+  CHECK_EQ(TsRetimer::read_ts(&f.player.data[9]), 800000);
+  // fast rewind in the old recording
+  f.s.handle_line("DISCARD 490 0");
+  f.s.handle_line("TRICKSPEED -12 Backwards");
+  CHECK(f.player.iframes);
+  uint64_t pos = 490;
+  for (int i = 0; i < 3; i++) {
+    f.frame(pos, pes(900000 - i * 180000));
+    pos += 114;
+  }
+  CHECK_EQ(f.player.data.size(), size_t(3 * 114));
+  for (int i = 0; i < 3; i++)
+    CHECK_EQ(TsRetimer::read_ts(&f.player.data[114 * size_t(i) + 9]), 900000 + i * 3600);
+  f.player.stc_value = 900000 + 2 * 3600;
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 540000"));
+  // replay stopped, back to live TV (TS): PAT/PMT handling as before
+  f.s.handle_line("TRICKSPEED 1");
+  f.s.handle_line("DISCARD 2000 0");
+  restarts = f.player.restarts;
+  f.frame(2000, video_pes(555555));
+  CHECK(!f.player.pes);
+  CHECK_EQ(f.player.restarts, restarts + 1);
+  CHECK_EQ(f.player.data.size(), size_t(376 + 188));
 }
 
 TEST(session_config_and_settings)

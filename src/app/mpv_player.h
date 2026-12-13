@@ -56,6 +56,7 @@ public:
   void     set_deinterlace(bool on) override;
   void     set_no_video(bool novideo) override;
   void     set_audio_pid(int pid) override;
+  void     set_stream_format(bool pes) override { pes_ = pes; }
   int64_t  stc() override;
   int      drain(int timeout_ms) override;
   void     osd_changed() override;
@@ -90,6 +91,7 @@ private:
   double speed_ = 1.0;
   bool   trick_ = false;
   std::atomic<bool> iframes_{false};  // I-frame trick play, audio off
+  std::atomic<bool> pes_{false};      // PES stream (old recording)
   bool   live_  = false;
   bool   volume_mute_ = false;
   double sync_speed_ = 1.0;  // live drift compensation

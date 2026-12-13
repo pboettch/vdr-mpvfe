@@ -23,6 +23,8 @@ Works against VDR 2.6 / xineliboutput 2.3 (TCP transport):
 * pause/play, fast forward and fast rewind with picture (keyframe trick
   play), audio track changes, channel switching (~0.2 s plus the wait for
   the next keyframe)
+* live TV and recordings in H.264 and MPEG-2, including recordings from
+  VDR before 1.7 (PES format)
 * automatic reconnect, server discovery on the LAN
 * Linux (Wayland, X11) and Windows builds
 
@@ -32,10 +34,14 @@ Not yet supported:
   the server), picture-in-picture, screenshots for VDR (`GRAB`)
 * UDP/RTP transports (TCP only)
 
-Known server-side limitation: with VDR 2.6.9 and xineliboutput 2.3, replay
-continues where fast forward/rewind was *started* when you press Play,
-although the frontend reports the position it reached. `vdr-sxfe` behaves
-the same way.
+Known limitation, seen with VDR 2.6.9 and xineliboutput 2.3: when you press
+Play after fast forward/rewind, replay does not continue exactly at the
+picture on screen, although the frontend reports that picture's position
+(`GETSTC`). In H.264 recordings it continues at the first trick picture,
+i.e. where fast forward/rewind started (`vdr-sxfe` too); in MPEG-2
+recordings about 50 keyframes (~24 s) short of the picture on screen.
+The cause is on the server side (VDR's position lookup) and not yet
+known.
 
 ## Building
 

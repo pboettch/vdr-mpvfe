@@ -47,6 +47,9 @@ public:
   virtual void set_deinterlace(bool on) = 0;
   virtual void set_no_video(bool novideo) = 0;
   virtual void set_audio_pid(int pid) = 0;
+  // Format of the streams that follow (from the next restart_stream on):
+  // MPEG-TS, or PES (old recordings), which demuxers cannot reliably detect.
+  virtual void set_stream_format(bool pes) = 0;
 
   // Current presentation time in 90 kHz units, or -1 if unknown.
   virtual int64_t stc() = 0;
@@ -110,7 +113,9 @@ private:
   uint64_t discard_index_ = 0;
   uint64_t curpos_        = 0;
   uint64_t gen_           = 0;
-  bool     stream_started_ = false;
+  bool     stream_started_ = false;  // format of the data since the last flush checked
+  bool     format_known_   = false;
+  bool     player_pes_     = false;  // format the player was told
   bool     ts_mode_       = false;
   bool     need_psi_      = false;  // insert cached PAT/PMT before next data
   TsPsiCache psi_;

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ts_retime.h"
 
+#include <algorithm>
+
 namespace vdrfe {
 
 namespace {
@@ -40,7 +42,7 @@ void TsRetimer::write_ts(uint8_t *p, int prefix, int64_t ts)
 
 void TsRetimer::start(int video_pid, int64_t interval, bool h264)
 {
-  active_   = video_pid >= 0 && interval > 0;
+  active_   = interval > 0;
   pid_      = video_pid;
   interval_ = interval;
   h264_     = h264;
@@ -49,13 +51,14 @@ void TsRetimer::start(int video_pid, int64_t interval, bool h264)
 void TsRetimer::reset_timeline()
 {
   have_group_ = false;
+  pes_skip_   = 0;
   map_.clear();
   renumber_.reset();
 }
 
 void TsRetimer::process(uint8_t *data, size_t len)
 {
-  if (!active_)
+  if (!active_ || pid_ < 0)
     return;
   segs_.clear();
   for (size_t off = 0; off + kTs <= len; off += kTs) {
@@ -84,6 +87,51 @@ void TsRetimer::process(uint8_t *data, size_t len)
   }
   if (h264_ && !segs_.empty())
     renumber_.process(segs_);
+}
+
+void TsRetimer::process_pes(uint8_t *data, size_t len)
+{
+  if (!active_)
+    return;
+  if (pes_skip_ >= len) {
+    pes_skip_ -= len;
+    return;
+  }
+  size_t off = pes_skip_;
+  pes_skip_  = 0;
+  while (off + 6 <= len) {
+    uint8_t *p = data + off;
+    if (p[0] != 0 || p[1] != 0 || p[2] != 1 || p[3] < 0xb9) {
+      // out of sync: look for the next start code of a pack or PES
+      size_t q = off + 1;
+      while (q + 4 <= len &&
+             !(data[q] == 0 && data[q + 1] == 0 && data[q + 2] == 1 && data[q + 3] >= 0xb9))
+        q++;
+      if (q + 4 > len)
+        return;
+      off = q;
+      continue;
+    }
+    size_t n;
+    if (p[3] == 0xba) {  // pack header
+      if (off + 14 > len)
+        return;
+      n = (p[4] & 0xc0) == 0x40 ? 14 + (p[13] & 7) : 12;  // MPEG-2 : MPEG-1
+    } else if (p[3] == 0xb9) {  // end code
+      n = 4;
+    } else {
+      n = 6 + ((size_t(p[4]) << 8) | p[5]);
+      if (n == 6) {  // unbounded video PES: runs to the end of the data
+        rewrite_pes(p, len - off);
+        return;
+      }
+    }
+    if ((p[3] & 0xf0) == 0xe0)
+      rewrite_pes(p, std::min(n, len - off));
+    off += n;
+  }
+  if (off > len)
+    pes_skip_ = off - len;
 }
 
 void TsRetimer::rewrite_pes(uint8_t *pes, size_t n)

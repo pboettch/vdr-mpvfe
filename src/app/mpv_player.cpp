@@ -323,7 +323,27 @@ uint64_t MpvPlayer::restart_stream(const std::vector<uint8_t> &prefix)
       std::fwrite(prefix.data(), 1, prefix.size(), dump_file_);
   }
   std::string url = "vdrfe://" + std::to_string(gen);
-  const char *cmd[] = {"loadfile", url.c_str(), "replace", nullptr};
+  // I-frame trick play (VDR flushes, then sends TRICKSPEED, and the session
+  // restarts the still empty stream once more): pictures arrive a few per
+  // second, so show each as soon as possible. File-local options: changing
+  // e.g. hwdec at runtime makes mpv reinit the decoder with a seek, which a
+  // live stream cannot do.
+  //  - short probing: an audio track listed in the PMT never gets data
+  //  - software decoding, one thread: frame threads and hwdec queues hold
+  //    back the first pictures
+  //  - low_delay: I-frames only, in order, nothing to reorder
+  //  - no pause to buffer a second of pictures after every underrun
+  std::string fopts;
+  if (pes_)  // lavf's probe scores bare PES too low for mpv to accept it
+    fopts = "demuxer-lavf-format=mpeg";
+  if (iframes_) {
+    if (!fopts.empty())
+      fopts += ",";
+    const std::string lavc = "flags=+low_delay";
+    fopts += "demuxer-lavf-analyzeduration=0.05,vd-lavc-threads=1,hwdec=no,"
+            "cache-pause=no,vd-lavc-o=%" + std::to_string(lavc.size()) + "%" + lavc;
+  }
+  const char *cmd[] = {"loadfile", url.c_str(), "replace", "-1", fopts.c_str(), nullptr};
   if (mpv_)
     mpv_command_async(mpv_, 0, cmd);
   log(2, "stream restart (generation " + std::to_string(gen) + ")");
@@ -365,22 +385,6 @@ void MpvPlayer::set_playback(double speed, bool trick, bool iframes)
   trick_ = trick;
   if (iframes != iframes_.load()) {
     iframes_ = iframes;
-    // I-frames arrive slowly and an audio track listed in the PMT never gets
-    // data: with the normal probe time lavf would wait for ~12 pictures
-    mpv_set_property_string(mpv_, "options/demuxer-lavf-analyzeduration",
-                            iframes ? "0.05" : "0.5");
-    // frame threading delays the first output by one frame per thread,
-    // which is seconds at a few pictures per second
-    mpv_set_property_string(mpv_, "options/vd-lavc-threads", iframes ? "1" : "0");
-    // pictures arrive one by one: show each when it is there instead of
-    // pausing to buffer a second of (re-timed) pictures after every underrun
-    mpv_set_property_string(mpv_, "cache-pause", iframes ? "no" : "yes");
-    // a few pictures per second decode fine in software; hardware decoding
-    // forces frame threads (and queues) that hold back the first pictures.
-    // Without B-frames (I-frames only, renumbered in order) the decoder
-    // need not hold pictures back for reordering either.
-    mpv_set_property_string(mpv_, "options/hwdec", iframes ? "no" : opts_.hwdec.c_str());
-    mpv_set_property_string(mpv_, "options/vd-lavc-o", iframes ? "flags=+low_delay" : "");
     if (iframes) {
       // no audio in I-frame trick play; a selected audio track would make
       // mpv wait for audio data forever

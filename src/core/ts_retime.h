@@ -23,9 +23,10 @@ namespace vdrfe {
 
 class TsRetimer {
 public:
-  // Start rewriting PES timestamps of `video_pid`; each new picture group
-  // is shown `interval` (90 kHz) after the previous one. For H.264
-  // (`h264`) the pictures are also renumbered (see H264Renumber).
+  // Start rewriting PES timestamps of `video_pid` (TS) or of all video
+  // PES (PES streams: `video_pid` -1); each new picture group is shown
+  // `interval` (90 kHz) after the previous one. For H.264 (`h264`) the
+  // pictures are also renumbered (see H264Renumber).
   void start(int video_pid, int64_t interval, bool h264 = false);
   void stop() { active_ = false; }
   bool active() const { return active_; }
@@ -36,6 +37,10 @@ public:
   // Rewrite timestamps in place. `data` is a sequence of 188 byte TS
   // packets (a partial trailing packet is left alone).
   void process(uint8_t *data, size_t len);
+
+  // Same for a PES stream (old VDR recordings): a sequence of PES packets,
+  // which may continue in the next call.
+  void process_pes(uint8_t *data, size_t len);
 
   // Original PTS of the picture shown at synthetic time `t`; the first
   // picture's for t < 0 (unknown) or before it; -1 without a timeline.
@@ -60,6 +65,7 @@ private:
   bool    h264_     = false;
   H264Renumber renumber_;
   std::vector<H264Renumber::Segment> segs_;
+  size_t  pes_skip_ = 0;  // rest of a PES packet continuing in the next call
 
   bool    have_group_ = false;
   int64_t orig_base_  = 0;   // original PTS of the current group

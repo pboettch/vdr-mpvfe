@@ -47,7 +47,10 @@ void Session::reset()
     curpos_         = 0;
     stream_started_ = false;
     ts_mode_        = false;
+    format_known_   = false;
     need_psi_       = false;
+    player_pes_     = false;
+    player_.set_stream_format(false);
     audio_pid_      = -1;
     psi_.clear();
     retime_.stop();
@@ -79,8 +82,9 @@ void Session::discard(uint64_t index)
 
 void Session::restart_locked()
 {
-  gen_      = player_.restart_stream({});
-  need_psi_ = ts_mode_;
+  gen_            = player_.restart_stream({});
+  need_psi_       = true;   // if the new data is TS (decided on arrival)
+  stream_started_ = false;  // live TV is TS, old recordings PES: check again
   retime_.reset_timeline();
 }
 
@@ -128,9 +132,10 @@ void Session::apply_trick_speed(int speed, bool backwards)
         h264 = es.stream_type == 0x1b;
         break;
       }
-    if (vpid >= 0 && ts_mode_) {
+    if (ts_mode_ ? vpid >= 0 : format_known_) {
+      // PES streams (old recordings): all video PES, MPEG-1/2 only
       int64_t interval = speed < 0 ? kIFrameShow / -speed : kIFrameShow * speed;
-      retime_.start(vpid, interval, h264);
+      retime_.start(ts_mode_ ? vpid : -1, interval, ts_mode_ && h264);
       iframes = true;
       s       = 1;
     } else {
@@ -326,9 +331,24 @@ void Session::handle_frame(DataFrame &&f)
     stats_.bytes += f.payload.size();
     if (!stream_started_ && !f.payload.empty()) {
       stream_started_ = true;
-      ts_mode_ = classify_payload(f.payload.data(), f.payload.size()) ==
-                 PayloadKind::TransportStream;
-      log(2, ts_mode_ ? "stream format: MPEG-TS" : "stream format: MPEG-PES");
+      PayloadKind k   = classify_payload(f.payload.data(), f.payload.size());
+      if (k != PayloadKind::Unknown) {
+        bool ts = k == PayloadKind::TransportStream;
+        if (ts != ts_mode_ || !format_known_)
+          log(2, ts ? "stream format: MPEG-TS" : "stream format: MPEG-PES");
+        ts_mode_      = ts;
+        format_known_ = true;
+        if (player_pes_ != !ts) {
+          // the player opened this (still empty) stream for the other
+          // format: tell it and open it again
+          player_pes_ = !ts;
+          player_.set_stream_format(player_pes_);
+          restart_locked();
+          stream_started_ = true;
+        }
+      }
+      if (!ts_mode_)
+        need_psi_ = false;
     }
     if (ts_mode_ && need_psi_ && !f.payload.empty()) {
       // After a flush the demuxer starts from scratch. If the new data
@@ -341,17 +361,20 @@ void Session::handle_frame(DataFrame &&f)
       if (!starts_with_pat)
         psi = psi_.psi();
     }
+    if (retime_.active()) {
+      size_t before = retime_.pictures();
+      if (ts_mode_)
+        retime_.process(f.payload.data(), f.payload.size());
+      else
+        retime_.process_pes(f.payload.data(), f.payload.size());
+      if (retime_.pictures() != before) {
+        auto pic = retime_.last_picture();
+        log(3, "trick picture " + std::to_string(retime_.pictures()) + ": pts " +
+                   std::to_string(pic.second) + " -> " + std::to_string(pic.first));
+      }
+    }
     if (ts_mode_) {
       psi_.feed(f.payload.data(), f.payload.size());
-      if (retime_.active()) {
-        size_t before = retime_.pictures();
-        retime_.process(f.payload.data(), f.payload.size());
-        if (retime_.pictures() != before) {
-          auto pic = retime_.last_picture();
-          log(3, "trick picture " + std::to_string(retime_.pictures()) + ": pts " +
-                     std::to_string(pic.second) + " -> " + std::to_string(pic.first));
-        }
-      }
       int apid = psi_.active_audio_pid();
       if (apid != audio_pid_) {
         audio_pid_ = apid;

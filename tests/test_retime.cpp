@@ -115,3 +115,56 @@ TEST(retime_inactive_and_reset)
   CHECK_EQ(r.original_for(4500), 9000);
   CHECK_EQ(r.original_for((INT64_C(1) << 33) - 100), (INT64_C(1) << 33) - 4500);
 }
+
+namespace {
+
+// a bare PES packet (as in old VDR recordings) with PTS and `n` payload bytes
+std::vector<uint8_t> raw_pes(uint8_t sid, int64_t pts, size_t n)
+{
+  std::vector<uint8_t> p = {0, 0, 1, sid, uint8_t((8 + n) >> 8), uint8_t(8 + n), 0x80, 0x80, 5};
+  p.resize(14);
+  TsRetimer::write_ts(&p[9], 2, pts);
+  p.resize(14 + n, 0x55);
+  return p;
+}
+
+} // namespace
+
+TEST(retime_pes_stream)
+{
+  TsRetimer r;
+  r.start(-1, 3600);
+  std::vector<uint8_t> pack = {0, 0, 1, 0xba, 0x44, 0, 4, 0, 4, 1, 0, 0, 3, 0xf8};
+  auto v1 = raw_pes(0xe0, 900000, 100);
+  auto a1 = raw_pes(0xc0, 777777, 50);   // audio: untouched
+  auto v2 = raw_pes(0xe0, 720000, 300);  // split over two calls
+  auto v3 = raw_pes(0xe0, 540000, 10);
+  std::vector<uint8_t> b1 = pack;
+  b1.insert(b1.end(), v1.begin(), v1.end());
+  b1.insert(b1.end(), a1.begin(), a1.end());
+  b1.insert(b1.end(), v2.begin(), v2.begin() + 120);
+  std::vector<uint8_t> b2(v2.begin() + 120, v2.end());
+  b2.insert(b2.end(), v3.begin(), v3.end());
+  r.process_pes(b1.data(), b1.size());
+  r.process_pes(b2.data(), b2.size());
+  size_t o = pack.size();
+  CHECK_EQ(TsRetimer::read_ts(&b1[o + 9]), 900000);
+  o += v1.size();
+  CHECK_EQ(TsRetimer::read_ts(&b1[o + 9]), 777777);
+  o += a1.size();
+  CHECK_EQ(TsRetimer::read_ts(&b1[o + 9]), 900000 + 3600);
+  CHECK_EQ(TsRetimer::read_ts(&b2[v2.size() - 120 + 9]), 900000 + 2 * 3600);  // after the continuation
+  CHECK_EQ(r.pictures(), size_t(3));
+  CHECK_EQ(r.original_for(900000 + 3600), 720000);
+  // garbage in front of a packet: resynchronises
+  r.reset_timeline();
+  std::vector<uint8_t> b3 = {1, 2, 3, 0, 0};
+  auto v4 = raw_pes(0xe0, 123456, 20);
+  b3.insert(b3.end(), v4.begin(), v4.end());
+  r.process_pes(b3.data(), b3.size());
+  CHECK_EQ(r.original_for(123456), 123456);
+  // a TS retimer without pid ignores TS data
+  std::vector<uint8_t> ts = pes_packet(0x100, 5000);
+  r.process(ts.data(), ts.size());
+  CHECK_EQ(pts_of(ts), 5000);
+}
