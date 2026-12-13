@@ -361,3 +361,31 @@ TEST(session_trick_play_ends_stream_when_data_stops)
   f.s.tick(std::chrono::steady_clock::now() + std::chrono::seconds(5));
   CHECK_EQ(f.player.ended.size(), size_t(1));
 }
+
+TEST(session_tight_stc_polling_reports_newest_trick_picture)
+{
+  // At the start of a recording VDR polls GETSTC in a tight loop while the
+  // pictures it still has trickle out; mpv shows an older one for seconds.
+  Fixture f;
+  f.frame(0, psi_header());
+  f.s.handle_line("DISCARD 376 0");
+  f.s.handle_line("TRICKSPEED -12 Backwards");
+  uint64_t pos = 376;
+  for (int i = 0; i < 3; i++) {
+    f.frame(pos, video_pes(900000 - i * 180000));
+    pos += 188;
+  }
+  f.player.stc_value = 900000;  // first picture on screen
+  // a single poll (progress display, Play pressed): the picture shown
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 900000"));
+  // a tight loop: the newest picture received
+  for (int i = 0; i < 10; i++)
+    f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 540000"));
+  // normal play again: the picture shown, however often VDR asks
+  f.s.handle_line("TRICKSPEED 1");
+  for (int i = 0; i < 10; i++)
+    f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 900000"));
+}

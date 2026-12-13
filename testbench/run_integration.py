@@ -63,17 +63,19 @@ def start_mock(media, work, name):
 
 
 def check_rewind_to_start(client, media, work):
-    """Fast rewind until the first keyframe: like VDR, the mock then stops
-    sending and polls GETSTC until the first frame is reported (or the
-    position has not moved for 3 s)."""
+    """Fast rewind into the start: like VDR, the mock then polls GETSTC in a
+    tight loop while the pictures it had read ahead trickle out, and plays
+    on when the first frame is reported or the position has not moved for
+    3 s. The client must report the newest picture it got, not the one
+    mpv shows (it is several pictures behind while data trickles in)."""
     mock, port, mock_log = start_mock(media, work, "rewind-start")
     try:
         global CLIENT_LOG
         CLIENT_LOG = os.path.join(work, "rewind-start-client.log")
         with open(CLIENT_LOG, "w") as log:
             rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
-                                  "-vv", "--no-reconnect", "--exit-after", "11",
-                                  "--script-keys", "sleep:3000,REWIND,sleep:6000"]
+                                  "-vv", "--no-reconnect", "--exit-after", "16",
+                                  "--script-keys", "sleep:8000,REWIND,sleep:7000"]
                                  + os.environ.get("VDRFE_ARGS", "").split(),
                                  stdout=log, stderr=subprocess.STDOUT, timeout=60)
     finally:
@@ -87,16 +89,19 @@ def check_rewind_to_start(client, media, work):
     resume = [e for e in events if e["ev"] == "resume"]
     if not eof:
         fail("rewind to start: the rewind did not reach the start")
+    if not eof[0]["pending"]:
+        fail("rewind to start: no pictures left to trickle out, the test proves nothing")
     if not play:
         fail("rewind to start: replay did not continue")
-    waited = play[0]["t"] - eof[0]["t"]
-    if play[0]["reason"] != "first frame":
-        fail("rewind to start: first frame never reported, VDR gave up after %.1f s "
-             "(last STC %s)" % (waited, play[0]["stc"]))
-    if waited > 2:
-        fail("rewind to start: first frame reported only after %.1f s" % waited)
-    print("rewind to start: first frame after %.2f s, resumed at pts %s" %
-          (waited, resume[0]["pts"] if resume else None))
+    p = play[0]
+    waited = p["t"] - eof[0]["t"]
+    if p["idx"] != p["newest"]:
+        fail("rewind to start: VDR played on at keyframe %s after %.1f s (%s), although "
+             "keyframe %s had been sent" % (p["idx"], waited, p["reason"], p["newest"]))
+    if waited > 4.5:
+        fail("rewind to start: VDR played on only after %.1f s" % waited)
+    print("rewind to start: played on after %.2f s (%s) at keyframe %s, resumed at pts %s" %
+          (waited, p["reason"], p["idx"], resume[0]["pts"] if resume else None))
 
 
 def check_escape(client, media, work, hotkeys):

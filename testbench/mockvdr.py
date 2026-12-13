@@ -35,6 +35,13 @@ except ImportError:  # OSD drawing needs Pillow
 
 GREETING = "VDR-2.6.9 xineliboutput-2.3.0 OSDSTREAM READY"
 
+# Fast rewind into the start of a recording: when VDR reads the first frame,
+# this many pictures are still in its buffer. They get out at DRIP_BYTES per
+# DRIP_PERIOD, about 4 s per test I-frame, as the real HD I-frames did.
+DRIP_PICTURES = 3
+DRIP_BYTES = 188 * 8
+DRIP_PERIOD = 0.2
+
 CONFIG_LINES = [
     "NOVIDEO 0", "LIVE 1", "TRICKSPEED -1", "VOLUME 100", "DEINTERLACE tvtime",
     "AUDIODELAY 0", "AUDIOCOMPRESSION 100", "AUDIOSURROUND 0", "SPEAKERS 12",
@@ -233,6 +240,10 @@ class MockVdr:
         self.trick = 0            # 0 = normal play, +1 fast forward, -1 fast rewind
         self.trick_idx = 0
         self.trick_eof = False    # rewind reached the first keyframe
+        self.played = set()       # keyframes handed out in this trick run (VDR's cPtsIndex)
+        self.drip = b""           # pictures still in VDR's buffer at the start
+        self.drip_starts = []     # (offset in drip, keyframe index)
+        self.drip_pos = 0
         self.stc_event = threading.Event()
         self.last_stc = None
         self.poll_until = 0
@@ -370,21 +381,40 @@ class MockVdr:
                     self.offset = 0
                     self._switched = False
                 if self.trick and self.trick_eof:
+                    # VDR at the start of a recording: the pictures it had
+                    # read ahead trickle out (see rewind_eof)
+                    data = self.drip[self.drip_pos:self.drip_pos + DRIP_BYTES]
+                    if data:
+                        end = self.drip_pos + len(data)
+                        for off, i in self.drip_starts:
+                            if self.drip_pos <= off < end:
+                                self.played.add(i)
+                        self.drip_pos = end
+                        self.send_data(self.pos, data)
+                        self.pos += len(data)
+                    data = b""
+                    wait = DRIP_PERIOD
+                elif self.trick < 0 and self.trick_idx <= DRIP_PICTURES:
+                    # VDR has read the first frame: from now on it polls the
+                    # STC on every turn of its loop, and the pictures still
+                    # in its buffer get out only slowly
+                    self.drip, self.drip_starts, self.drip_pos = b"", [], 0
+                    for i in range(self.trick_idx, -1, -1):
+                        self.drip_starts.append((len(self.drip), i))
+                        self.drip += ch.iframe(i)
+                    self.trick_eof = True
+                    threading.Thread(target=self.rewind_eof, daemon=True).start()
                     data = b""
                     wait = 0.02
                 elif self.trick:
                     # one I-frame every 250 ms, in trick direction, no audio
                     data = ch.iframe(self.trick_idx)
+                    self.played.add(self.trick_idx)
                     self.send_data(self.pos, data)
                     self.pos += len(data)
                     nxt = self.trick_idx + self.trick
                     if 0 <= nxt < len(ch.keyframes):
                         self.trick_idx = nxt
-                    elif self.trick < 0:
-                        # VDR at the start of a recording: nothing more to
-                        # send, wait until the client shows the first frame
-                        self.trick_eof = True
-                        threading.Thread(target=self.rewind_eof, daemon=True).start()
                     data = b""
                     wait = 0.25
                 elif self.paused:
@@ -512,6 +542,7 @@ class MockVdr:
             self.trick_idx = idx
             self.trick = direction
             self.trick_eof = False
+            self.played = set()
             self.clear()
             self.broadcast("TRICKSPEED -12 Backwards")
         self.event("trick", direction=direction, pts=ch.keyframes[idx][0])
@@ -519,16 +550,20 @@ class MockVdr:
     def rewind_eof(self):
         """cDvbPlayer::Action at the start of a recording in fast rewind:
         poll the STC (in a tight loop) until it is at the first frame, or
-        has not changed for 3 s, then Empty() + play from there."""
-        self.event("rewind_eof")
+        has not changed for 3 s, then Empty() + play from there. Like
+        cPtsIndex::FindIndex, only pictures already handed out count.
+        Meanwhile the pictures VDR had read ahead trickle out (DRIP_*): on
+        the real server about 50 KB/s, 4 s per HD I-frame (2026-12-13)."""
+        self.event("rewind_eof", pending=len(self.drip_starts))
         last, stuck, reason = None, None, None
         while not self.stop and self.trick < 0 and self.trick_eof:
             stc = self.get_stc(0.5)
             with self.lock:
                 ch = self.channels[self.cur]
                 idx = None
-                if stc is not None and stc >= 0:
-                    idx = min(range(len(ch.keyframes)),
+                newest = min(self.played) if self.played else None
+                if stc is not None and stc >= 0 and self.played:
+                    idx = min(sorted(self.played),
                               key=lambda i: abs(ch.keyframes[i][0] - stc))
             now = time.time()
             if stc != last:
@@ -541,7 +576,8 @@ class MockVdr:
             if idx is not None and idx <= 0:
                 reason = "first frame"
             if reason:
-                self.event("rewind_eof_play", reason=reason, stc=stc)
+                self.event("rewind_eof_play", reason=reason, stc=stc, idx=idx,
+                           newest=newest)
                 self.resume_play()
                 return
             time.sleep(0.01)

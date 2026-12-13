@@ -89,10 +89,37 @@ void Session::restart_locked()
   retime_.reset_timeline();
 }
 
-int64_t Session::current_stc()
+bool Session::note_stc_poll(std::chrono::steady_clock::time_point now)
+{
+  auto &oldest = stc_polls_[stc_poll_count_ % kTightPolls];
+  bool tight   = stc_poll_count_ >= kTightPolls &&
+               now - oldest <= std::chrono::milliseconds(kTightPollMs);
+  oldest = now;
+  stc_poll_count_++;
+  return tight;
+}
+
+int64_t Session::current_stc(bool tight_polling)
 {
   int64_t stc = player_.stc();
   std::lock_guard<std::mutex> lk(mutex_);
+  if (tight_polling && retime_.active() && retime_.last_picture().second >= 0) {
+    // VDR has reached the start (or end) of the recording and waits for
+    // the frontend to show the last picture: it plays on when the first
+    // frame is reported, or at the reported picture once the position has
+    // not moved for 3 s. The pictures it still has buffered trickle out
+    // (about one HD I-frame in 4 s) and mpv shows each only after the
+    // next one has started, so the picture on screen stays put for
+    // seconds, far from the start. Report the newest picture received:
+    // VDR plays on from the earliest point it has sent (lessons.md).
+    if (tight_logged_gen_ != gen_) {
+      tight_logged_gen_ = gen_;
+      log(2, "server polls the position in a tight loop (start or end of the "
+             "recording): reporting the newest trick picture received");
+    }
+    last_stc_ = retime_.last_picture().second;
+    return last_stc_;
+  }
   if (retime_.has_timeline()) {
     int64_t o = retime_.original_for(stc);
     if (o >= 0)
@@ -193,7 +220,7 @@ void Session::handle_line(const std::string &line)
     send_("RESULT " + std::to_string(token_) + " 1");
 
   } else if (starts_with(line, "GETSTC")) {
-    send_("STC " + std::to_string(current_stc()));
+    send_("STC " + std::to_string(current_stc(note_stc_poll(std::chrono::steady_clock::now()))));
 
   } else if (starts_with(line, "FLUSH ")) {
     int timeout = 0, frame = 0;

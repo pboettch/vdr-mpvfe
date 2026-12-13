@@ -42,6 +42,11 @@ on the VDR machine itself always wins). With `vdr-sxfe` there, replay
 resumed up to ~25 s away from the picture shown, or where trick play
 started; with vdr-mpvfe as the only frontend it resumes within a second.
 
+Fast rewind into the start of an HD recording: VDR sends the last pictures
+it has buffered very slowly once it reaches the start, so replay continues
+after about 4.5 s from the earliest picture it has sent, which can be ~20 s
+into the recording, not from the very beginning.
+
 ## Building
 
 Requirements: a C++17 compiler, CMake ≥ 3.16, libmpv ≥ 0.33 (client API 2.2).
@@ -180,7 +185,8 @@ ctest --test-dir build --output-on-failure
   checks handshake, keys, video after channel switches, audio track
   following, the OSD pixels, and fast forward/rewind: pictures are shown,
   the position reported to the server follows them and replay resumes
-  there, also when rewinding into the start of the recording. The HD test channel uses open GOPs (non-IDR keyframes) like
+  there, also when rewinding into the start of the recording while the
+  last pictures trickle in. The HD test channel uses open GOPs (non-IDR keyframes) like
   broadcasts. Needs Python 3, Pillow and ffmpeg.
 
 The mock server is also handy for development without a VDR:

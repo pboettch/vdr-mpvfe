@@ -11,6 +11,7 @@
 #include "ts_psi.h"
 #include "ts_retime.h"
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -117,7 +118,8 @@ private:
   void discard(uint64_t index);
   void apply_trick_speed(int speed, bool backwards);
   void restart_locked();
-  int64_t current_stc();
+  int64_t current_stc(bool tight_polling);
+  bool    note_stc_poll(std::chrono::steady_clock::time_point now);
 
   IPlayer &player_;
   SendFn   send_;
@@ -134,10 +136,18 @@ private:
   bool     need_psi_      = false;  // insert cached PAT/PMT before next data
   TsPsiCache psi_;
   TsRetimer  retime_;             // I-frame trick mode timestamps
-  bool       iframe_mode_ = false;
+  bool       iframe_mode_ = false;  // last set_playback(..., iframes)
   std::chrono::steady_clock::time_point last_data_{};  // last stream data
   uint64_t   ended_gen_   = UINT64_MAX;  // generation ended by tick()
-  int64_t    last_stc_    = -1;  // last position reported to the server  // last set_playback(..., iframes)
+  int64_t    last_stc_    = -1;  // last position reported to the server
+  // GETSTC in a tight loop: VDR at the start or end of a recording in trick
+  // play (cDvbPlayer::Action). Other users (progress display, Empty()) poll
+  // a few times a second at most.
+  static constexpr size_t kTightPolls  = 8;    // this many GETSTC
+  static constexpr int    kTightPollMs = 200;  // within this time
+  std::array<std::chrono::steady_clock::time_point, kTightPolls> stc_polls_{};
+  size_t     stc_poll_count_ = 0;
+  uint64_t   tight_logged_gen_ = UINT64_MAX;
   int      audio_pid_     = -1;
   Stats    stats_;
 
