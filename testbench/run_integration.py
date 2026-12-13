@@ -169,6 +169,11 @@ def main():
             fail("%s: reported position did not follow the pictures: %s" % (name, stcs[:8]))
         if (resume["pts"] - trick["pts"]) * trick["direction"] < 3 * 90000:
             fail("%s: replay did not resume where trick play got to" % name)
+    # after a flush the client keeps reporting its last position until the
+    # next picture is shown; 0 would make VDR jump to the start
+    zeros = [e for e in events if e["ev"] == "stc" and e["value"] == 0]
+    if zeros:
+        fail("client reported position 0 %d times" % len(zeros))
     # pictures were shown during each trick play
     for key in ("FastFwd", "FastRew"):
         tk = [t for t, msg in ts if msg.startswith("key ") and "-> " in msg and

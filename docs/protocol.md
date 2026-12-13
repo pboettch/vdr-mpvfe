@@ -143,6 +143,12 @@ with a timestamp-driven player:
 * until the first picture is shown, `GETSTC` answers with the PTS of the
   first trick picture, so a quick Play resumes where trick play began.
 
+`GETSTC` goes to all connected frontends; the server takes the first
+`STC` reply. VDR resumes replay after trick play (and saves the resume
+point) at the frame closest to it. After any flush vdr-mpvfe keeps
+answering with the last position until the next picture is on screen
+(mpv's position is 0 until then, which would send VDR to the start).
+
 `TRICKSPEED n` (n > 1) without `Backwards` is slow motion of the complete
 stream, `TRICKSPEED -n` without `Backwards` fast play of the complete
 stream.

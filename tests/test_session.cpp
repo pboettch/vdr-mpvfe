@@ -129,6 +129,10 @@ TEST(session_iframe_trick_mode_retimes_and_reports_real_stc)
   f.s.handle_line("GETSTC");
   CHECK_EQ(f.sent.back(), std::string("STC 720000"));
   f.s.handle_line("DISCARD 2000 0");
+  // nothing shown yet after the flush: still the last position
+  f.player.stc_value = -1;
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 720000"));
   f.player.stc_value = 123;
   f.s.handle_line("GETSTC");
   CHECK_EQ(f.sent.back(), std::string("STC 123"));

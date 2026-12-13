@@ -253,6 +253,9 @@ void MpvPlayer::run()
         log(2, std::string("stream ended: ") + mpv_error_string(e->error));
       break;
     }
+    case MPV_EVENT_PLAYBACK_RESTART:
+      shown_ = true;
+      break;
     case MPV_EVENT_FILE_LOADED:
       apid_dirty_ = true;
       break;
@@ -312,6 +315,7 @@ void MpvPlayer::run_script_keys()
 uint64_t MpvPlayer::restart_stream(const std::vector<uint8_t> &prefix)
 {
   uint64_t gen = buffer_.restart(prefix);
+  shown_       = false;
   if (!opts_.stream_dump.empty()) {
     std::lock_guard<std::mutex> lk(dump_mutex_);
     if (dump_file_)
@@ -496,7 +500,8 @@ void MpvPlayer::apply_audio_pid()
 int64_t MpvPlayer::stc()
 {
   double t = 0;
-  if (!mpv_ || mpv_get_property(mpv_, "time-pos", MPV_FORMAT_DOUBLE, &t) < 0)
+  // before the first picture of a stream mpv reports time-pos 0
+  if (!mpv_ || !shown_ || mpv_get_property(mpv_, "time-pos", MPV_FORMAT_DOUBLE, &t) < 0)
     return -1;
   return int64_t(std::llround(t * 90000.0)) & ((int64_t(1) << 33) - 1);
 }

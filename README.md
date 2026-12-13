@@ -34,14 +34,13 @@ Not yet supported:
   the server), picture-in-picture, screenshots for VDR (`GRAB`)
 * UDP/RTP transports (TCP only)
 
-Known limitation, seen with VDR 2.6.9 and xineliboutput 2.3: when you press
-Play after fast forward/rewind, replay does not continue exactly at the
-picture on screen, although the frontend reports that picture's position
-(`GETSTC`). In H.264 recordings it continues at the first trick picture,
-i.e. where fast forward/rewind started (`vdr-sxfe` too); in MPEG-2
-recordings about 50 keyframes (~24 s) short of the picture on screen.
-The cause is on the server side (VDR's position lookup) and not yet
-known.
+Several frontends at once: xineliboutput asks every connected frontend
+for the playback position (`GETSTC`) and uses the first answer. VDR
+continues replay after fast forward/rewind, and saves the resume point,
+at that position, so it follows whichever frontend answers fastest (one
+on the VDR machine itself always wins). With `vdr-sxfe` there, replay
+resumed up to ~25 s away from the picture shown, or where trick play
+started; with vdr-mpvfe as the only frontend it resumes within a second.
 
 ## Building
 

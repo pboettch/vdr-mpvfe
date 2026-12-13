@@ -50,6 +50,7 @@ void Session::reset()
     format_known_   = false;
     need_psi_       = false;
     player_pes_     = false;
+    last_stc_       = -1;
     player_.set_stream_format(false);
     audio_pid_      = -1;
     psi_.clear();
@@ -97,6 +98,12 @@ int64_t Session::current_stc()
     if (o >= 0)
       stc = o;
   }
+  // After a flush nothing is on screen until the first new picture: keep
+  // reporting the last position (VDR resumes, and saves the resume point,
+  // at the picture closest to the STC; 0 would be a jump to nowhere).
+  if (stc < 0)
+    return last_stc_;
+  last_stc_ = stc;
   return stc;
 }
 

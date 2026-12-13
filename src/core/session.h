@@ -51,7 +51,8 @@ public:
   // MPEG-TS, or PES (old recordings), which demuxers cannot reliably detect.
   virtual void set_stream_format(bool pes) = 0;
 
-  // Current presentation time in 90 kHz units, or -1 if unknown.
+  // PTS (90 kHz) of the picture on screen; -1 while none is shown (after
+  // a flush) or unknown.
   virtual int64_t stc() = 0;
 
   // Wait until queued data has been played. Returns the number of
@@ -120,7 +121,8 @@ private:
   bool     need_psi_      = false;  // insert cached PAT/PMT before next data
   TsPsiCache psi_;
   TsRetimer  retime_;             // I-frame trick mode timestamps
-  bool       iframe_mode_ = false;  // last set_playback(..., iframes)
+  bool       iframe_mode_ = false;
+  int64_t    last_stc_    = -1;  // last position reported to the server  // last set_playback(..., iframes)
   int      audio_pid_     = -1;
   Stats    stats_;
 

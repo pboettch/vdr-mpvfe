@@ -234,6 +234,7 @@ class MockVdr:
         self.trick_idx = 0
         self.stc_event = threading.Event()
         self.last_stc = None
+        self.poll_until = 0
 
     # ---------------------------------------------------------- logging
     def event(self, kind, **kw):
@@ -463,7 +464,9 @@ class MockVdr:
         elif k == "Pause":
             self.toggle_pause()
         elif k in ("FastFwd", "FastRew"):
-            self.start_trick(1 if k == "FastFwd" else -1)
+            # asks the client for its STC: not on this (control reading) thread
+            threading.Thread(target=self.start_trick, daemon=True,
+                             args=(1 if k == "FastFwd" else -1,)).start()
         elif k == "Play" and self.trick:
             threading.Thread(target=self.resume_play, daemon=True).start()
         elif k == "Audio":
@@ -481,8 +484,10 @@ class MockVdr:
         return self.last_stc
 
     def start_trick(self, direction):
-        """VDR: Empty() (flush) + TrickSpeed -> xineliboutput sends
-        DISCARD and "TRICKSPEED -12 Backwards" (for both directions)."""
+        """VDR: Empty() (flush, continuing at the frame nearest to the STC) +
+        TrickSpeed -> xineliboutput sends DISCARD and "TRICKSPEED -12
+        Backwards" (for both directions)."""
+        stc = self.get_stc()
         with self.lock:
             ch = self.channels[self.cur]
             if not ch.keyframes or ch.video_pid is None:
@@ -491,6 +496,9 @@ class MockVdr:
             for i, (pts, off) in enumerate(ch.keyframes):
                 if off <= self.offset:
                     idx = i
+            if stc is not None and stc >= 0:
+                idx = min(range(len(ch.keyframes)),
+                          key=lambda i: abs(ch.keyframes[i][0] - stc))
             self.trick_idx = idx
             self.trick = direction
             self.clear()
@@ -510,6 +518,7 @@ class MockVdr:
             self.broadcast("TRICKSPEED 1")
             self.clear()
             self.offset = ch.keyframes[idx][1]
+            self.poll_until = time.time() + 2
         self.event("resume", stc=stc, pts=ch.keyframes[idx][0])
 
     def toggle_pause(self):
@@ -528,7 +537,8 @@ class MockVdr:
     def osd_timer(self):
         shown = False
         while not self.stop:
-            if self.trick:
+            # VDR's replay display asks for the position all the time
+            if self.trick or time.time() < self.poll_until:
                 threading.Thread(target=self.get_stc, daemon=True).start()
             vis = time.time() < self.info_until
             if shown and not vis:
