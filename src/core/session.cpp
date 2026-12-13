@@ -15,6 +15,21 @@ namespace {
 // how long one I-frame stands for in trick play: 12 frames at 25 fps
 constexpr int64_t kIFrameShow = 12 * 3600;
 
+// Is `codec` an entry of the comma separated list?
+bool has_codec(const std::string &list, const std::string &codec)
+{
+  size_t start = 0;
+  for (;;) {
+    size_t comma = list.find(',', start);
+    if (list.compare(start, comma == std::string::npos ? std::string::npos : comma - start,
+                     codec) == 0)
+      return true;
+    if (comma == std::string::npos)
+      return false;
+    start = comma + 1;
+  }
+}
+
 bool starts_with(const std::string &s, const char *prefix)
 {
   return s.compare(0, std::strlen(prefix), prefix) == 0;
@@ -56,6 +71,7 @@ void Session::reset()
     audio_pid_      = -1;
     psi_.clear();
     retime_.stop();
+    silent_.stop();
     restart_locked();
   }
   {
@@ -88,6 +104,13 @@ void Session::restart_locked()
   need_psi_       = true;   // if the new data is TS (decided on arrival)
   stream_started_ = false;  // live TV is TS, old recordings PES: check again
   retime_.reset_timeline();
+  silent_.reset();
+}
+
+void Session::set_passthrough(const std::string &codecs)
+{
+  std::lock_guard<std::mutex> lk(mutex_);
+  passthrough_ = codecs;
 }
 
 std::string Session::stc_push_line(std::chrono::steady_clock::time_point now)
@@ -169,7 +192,7 @@ void Session::apply_trick_speed(int speed, bool backwards)
   // "Backwards" marks I-frame-only trick play (xineliboutput sends it for
   // fast forward too, after a flush): the timestamps are meaningless and
   // get rewritten; every picture is shown 12 frames / speed (as xine did).
-  bool iframes = false;
+  bool iframes = false, iframe_audio = false;
   if (backwards && speed != 0 && speed != 1 && speed != -1) {
     int vpid = -1;
     bool h264 = false;
@@ -186,6 +209,17 @@ void Session::apply_trick_speed(int speed, bool backwards)
       retime_.start(ts_mode_ ? vpid : -1, interval, ts_mode_ && h264);
       iframes = true;
       s       = 1;
+      // passthrough: silence on the selected AC-3 / E-AC-3 track (TS only)
+      silent_.stop();
+      for (const auto &es : psi_.streams()) {
+        if (!ts_mode_ || es.pid != audio_pid_)
+          continue;
+        if (es.stream_type == 0x81 && has_codec(passthrough_, "ac3"))
+          silent_.start(es.pid, false);
+        else if (es.stream_type == 0x87 && has_codec(passthrough_, "eac3"))
+          silent_.start(es.pid, true);
+      }
+      iframe_audio = silent_.active();
     } else {
       log(2, "I-frame trick mode without known video PID");
     }
@@ -193,11 +227,13 @@ void Session::apply_trick_speed(int speed, bool backwards)
     // keep the timeline until the next flush: GETSTC still needs it
     std::lock_guard<std::mutex> lk(mutex_);
     retime_.stop();
+    silent_.stop();
   } else {
     std::lock_guard<std::mutex> lk(mutex_);
-    iframes = retime_.active();  // paused in trick mode
+    iframes      = retime_.active();  // paused in trick mode
+    iframe_audio = iframes && silent_.active();
   }
-  player_.set_playback(s, trick, iframes);
+  player_.set_playback(s, trick, iframes, iframe_audio);
   if (iframes && !iframe_mode_) {
     // VDR flushes (DISCARD) right before TRICKSPEED, so the stream was
     // reopened with the probe settings of normal play: reopen it once more
@@ -377,7 +413,7 @@ void Session::handle_frame(DataFrame &&f)
     return;  // PIP / padding not supported
 
   uint64_t gen;
-  std::vector<uint8_t> psi;
+  std::vector<uint8_t> psi, silence;
   {
     std::lock_guard<std::mutex> lk(mutex_);
     stats_.frames++;
@@ -437,6 +473,11 @@ void Session::handle_frame(DataFrame &&f)
         auto pic = retime_.last_picture();
         log(3, "trick picture " + std::to_string(retime_.pictures()) + ": pts " +
                    std::to_string(pic.second) + " -> " + std::to_string(pic.first));
+        // silence from the first picture of this stream to one picture
+        // interval past the newest: the audio clock never waits for
+        // pictures already here
+        if (silent_.active() && ts_mode_)
+          silent_.fill(retime_.first_picture(), pic.first + retime_.interval(), silence);
       }
     }
     if (ts_mode_) {
@@ -452,6 +493,8 @@ void Session::handle_frame(DataFrame &&f)
   if (!psi.empty())
     player_.write(gen, psi.data(), psi.size());
   player_.write(gen, f.payload.data(), f.payload.size());
+  if (!silence.empty())
+    player_.write(gen, silence.data(), silence.size());
 }
 
 void Session::tick(std::chrono::steady_clock::time_point now)

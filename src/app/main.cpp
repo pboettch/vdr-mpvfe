@@ -93,6 +93,7 @@ int main(int argc, char **argv)
   Connection conn(session, log_msg);
   conn_ptr = &conn;
   player.set_session(&session);
+  session.set_passthrough(opts.passthrough);
   player.on_key = [&](const std::string &key) { conn.send_line("KEY " + key); };
 
   // Connection supervisor: connect, watch, reconnect.

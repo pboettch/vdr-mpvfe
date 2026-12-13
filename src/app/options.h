@@ -20,6 +20,7 @@ struct Options {
   std::string hwdec = "auto-safe";
   std::string vo;
   std::string ao;
+  std::string passthrough;     // codecs mpv passes undecoded (audio-spdif)
   std::string title = "VDR";
   KeyMode     keymode = KeyMode::XKeySym;
   bool        hotkeys = true;  // F11 / double click: fullscreen, Esc / Ctrl+Q: quit
@@ -50,9 +51,18 @@ bool geometry_has_position(const std::string &geometry);
 // mpv options for the window (fullscreen, border, geometry, default size).
 std::vector<std::pair<std::string, std::string>> window_mpv_options(const Options &o);
 
+// Check a --passthrough codec list (ac3,eac3,dts,dts-hd,truehd); on error
+// returns the offending entry.
+bool valid_passthrough(const std::string &codecs, std::string &bad);
+
 // --vo/--ao value for mpv: with a trailing comma, so that mpv uses its own
 // choice when the named driver does not exist or fails.
 std::string mpv_driver_list(const std::string &name);
+
+// mpv options for the audio output: ao, and for --passthrough audio-spdif
+// with the output it works through (PulseAudio; mpv's pipewire output and
+// its fallbacks stall) and no pause of the output (see lessons).
+std::vector<std::pair<std::string, std::string>> audio_mpv_options(const Options &o);
 
 // Open the window through X11 (Xwayland)? A Wayland window cannot choose its
 // position. wayland/x11: WAYLAND_DISPLAY / DISPLAY are set.

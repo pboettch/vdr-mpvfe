@@ -48,7 +48,7 @@ public:
   // --- IPlayer
   uint64_t restart_stream(const std::vector<uint8_t> &prefix) override;
   bool     write(uint64_t gen, const uint8_t *data, size_t len) override;
-  void     set_playback(double speed, bool trick, bool iframes) override;
+  void     set_playback(double speed, bool trick, bool iframes, bool iframe_audio) override;
   void     set_still(bool still) override;
   void     end_stream(uint64_t gen) override { buffer_.set_eof(gen); }
   void     set_live(bool live) override;
@@ -91,7 +91,8 @@ private:
   std::mutex state_mutex_;
   double speed_ = 1.0;
   bool   trick_ = false;
-  std::atomic<bool> iframes_{false};  // I-frame trick play, audio off
+  std::atomic<bool> iframes_{false};    // I-frame trick play
+  std::atomic<bool> audio_off_{false};  // ... without audio: aid=no
   std::atomic<bool> pes_{false};      // PES stream (old recording)
   std::atomic<bool> shown_{false};    // a picture of the current stream shown
   bool   loadfile_index_ = true;      // mpv >= 0.38 loadfile syntax

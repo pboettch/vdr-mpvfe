@@ -35,6 +35,7 @@ add_library(vdrfe_core STATIC
   src/core/stream_parsers.cpp
   src/core/ts_psi.cpp
   src/core/ts_retime.cpp
+  src/core/silent_audio.cpp
   src/core/h264_renumber.cpp
   src/core/keymap.cpp
   src/core/session.cpp

@@ -137,6 +137,53 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
 - **MP2 audio is opened with the `mp3float` decoder** (stream type 0x03 maps to MP3 without full
   probing). Fine: FFmpeg's MPEG audio decoders handle all layers. The single "Error decoding
   audio" after a switch is the cut-off first frame.
+- **Dolby passthrough is `audio-spdif`**, off by default, so without it mpv decodes AC-3 to
+  PCM. vdr-sxfe users had it from xine's `audio.device.pulseaudio_a52_pass_through:1`; the
+  client does not read xine's config or (without `--use-mpv-config`) `mpv.conf`. PulseAudio
+  lists what a sink takes under "Formats" (`pactl list sinks`): an HDMI sink typically
+  `pcm` and `ac3-iec61937`, no E-AC-3. `--ao=pcm` writes the IEC 61937 bursts to a file
+  (sync words `72 F8 1F 4E`, then the data type: 1 = AC-3, 21 = E-AC-3), which the
+  integration test checks.
+- **A refused passthrough codec stalls playback** (mpv 0.41, mock stream): `ao/pulse`
+  "Stream failed", "Falling back to PCM output", the decoder opens, then no audio and
+  `time-pos` stays 0 while the backlog grows. With the client's `ao` list (named driver plus
+  a trailing comma) mpv first tries `pipewire`, which accepts the format, reports "no target
+  node available" and stalls the same way. So `--passthrough` must list only what the output
+  takes; the bare option means AC-3 only.
+- **Passthrough needs `ao=pulse`, without fallback drivers** (real VDR machine, mpv 0.40,
+  PipeWire 1.4.2 with pipewire-pulse, HDMI sink with `ac3-iec61937`): mpv's default
+  `pipewire` output took AC-3 and stalled audio and video; `pulse` played it, as xine did.
+  `--passthrough` therefore sets `ao=pulse,alsa` (or the `--ao` given, without the trailing
+  comma that lets mpv try its own choice).
+- **Pausing a PulseAudio passthrough stream loops the last buffer** on the HDMI output, and
+  after two or three resumes playback stopped: mpv corks the stream on pause. With
+  `audio-stream-silence=yes` mpv keeps the stream running and writes silence while paused;
+  five pause/resume cycles on the real machine then played on cleanly. Never combine it with
+  `--ao=pcm`: that output is not timed, so the silence fills the disk at full speed.
+- **Reopening a passthrough stream on an idle PipeWire sink stalls** (PipeWire 1.4.2,
+  pipewire-pulse, HDMI): after fast forward the new stream and the sink both show "running"
+  in `pw-dump`, but nothing is drained; mpv reports "audio ready" and `time-pos` never moves.
+  It works when the sink was suspended in between (fast forward longer than the ~5 s
+  suspend timeout) and when the stream stays open. Without passthrough there is no problem.
+- **mpv closes its audio output whenever no audio track is selected** (mpv 0.40
+  `mp_switch_track_n`: `if (!track) uninit_audio_out(mpctx);`, and `reinit_audio_chain` for
+  a file without one). It keeps it across `loadfile` when the next file's track has the same
+  output format (default `gapless-audio=weak`). The old `aid=no` for I-frame trick play
+  therefore closed and reopened the passthrough stream on every fast forward / rewind.
+- **xine never closed its output in trick play**: xineliboutput's `set_trick_speed` only
+  changes the speed of the same xine stream, xine's audio_out drops audio at non-normal
+  speed ("silent trick") with the driver open, and its PulseAudio output corks on pause and
+  reuses the stream when reopened with the same format (`ao_pulse_open`).
+- **So with passthrough the client fills trick play with silent frames** of the track's codec
+  (AC-3 or E-AC-3, 48 kHz stereo, 32 ms, one FFmpeg-encoded frame repeated) on the
+  synthetic timeline of the retimed pictures, from the first picture to one picture interval
+  past the newest, and the track stays selected: mpv keeps one passthrough output through
+  fast forward, rewind, jumps and channel/recording changes. Measured on the real machine:
+  one output for a 95 s session of all of these. DTS and TrueHD tracks still get `aid=no`.
+- **A stalled mpv blocks VDR**: the client stops reading once its buffer is full, VDR's
+  replay then waits behind the TCP connection, and on live TV the plugin closes the
+  connection after ~10 s; with reconnect the client was dropped every ~10 s while mpv stayed
+  stalled.
 
 ## Window and desktop
 
@@ -157,6 +204,10 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
 
 ## Testing
 
+- **Before blaming the client for picture distortions in a replay, read the recording's
+  `info` file**: VDR 2.6 stores the stream errors it counted while recording as `O <n>`.
+  A WDR HD recording with `O 4986` showed distortions and lavf's "Packet corrupt" / "PES
+  packet size mismatch"; other recordings on the same machine had 0-150.
 - **A test proves something only if it fails without the fix.** The trick play test was checked
   by switching off H.264 renumbering; the STC 0 check passed with the old client until the mock
   polled the position after Play like VDR does.

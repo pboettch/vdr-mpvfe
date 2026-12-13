@@ -16,6 +16,10 @@ the mock server, drives it with scripted key presses and checks the result:
   * fast rewind into the start of the recording: the client reports the
     first frame soon after the server stops sending, so replay continues
     at the start (VDR waits up to 3 s for it, then resumes elsewhere)
+  * --passthrough: the E-AC3 track reaches the audio output as IEC 61937
+    bursts (S/PDIF / HDMI bitstream), not decoded
+  * --passthrough with fast forward/rewind: silent frames keep the audio
+    output open through trick play (no close and reopen)
   * Escape closes the client (as vdr-sxfe); with --no-hotkeys it goes to VDR
 
 Usage: run_integration.py <vdr-mpvfe binary> [media dir]
@@ -138,6 +142,86 @@ def check_last_mark_slow_link(client, media, work):
              (100 * p["rate"], p["polls"], p["elapsed"], armed[0]["media_s"]))
     print("last mark over a 40 ms link: %.1f s of video in %.1f s, %d polls, %.0f %% speed" %
           (armed[0]["media_s"], p["elapsed"], p["polls"], 100 * p["rate"]))
+
+
+def check_passthrough(client, media, work):
+    """--passthrough=eac3: mpv must hand the E-AC3 track undecoded to the
+    audio output. The pcm output writes what a receiver would get: IEC 61937
+    bursts, each starting with the sync words Pa=0xF872 Pb=0x4E1F and a
+    burst-info word whose low 5 bits give the data type (21 = E-AC3)."""
+    mock, port, mock_log = start_mock(media, work, "passthrough")
+    wav = os.path.join(work, "passthrough.wav")
+    if os.path.exists(wav):
+        os.unlink(wav)
+    try:
+        global CLIENT_LOG
+        CLIENT_LOG = os.path.join(work, "passthrough-client.log")
+        with open(CLIENT_LOG, "w") as log:
+            rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=pcm",
+                                  "-o", "ao-pcm-file=" + wav, "--passthrough=eac3",
+                                  # the pcm output is not timed: streaming
+                                  # silence would write it as fast as it can
+                                  "-o", "audio-stream-silence=no",
+                                  "-vv", "--no-reconnect", "--exit-after", "5"]
+                                 + os.environ.get("VDRFE_ARGS", "").split(),
+                                 stdout=log, stderr=subprocess.STDOUT, timeout=60)
+    finally:
+        mock.terminate()
+        mock.wait()
+    if rc != 0:
+        fail("passthrough: client exit code %d" % rc)
+    data = open(wav, "rb").read() if os.path.exists(wav) else b""
+    bursts = [m.start() for m in re.finditer(re.escape(b"\x72\xf8\x1f\x4e"), data)]
+    types = {data[p + 4] & 0x1f for p in bursts if p + 5 < len(data)}
+    if len(bursts) < 50 or types != {21}:
+        fail("passthrough: %d bytes of audio, %d IEC 61937 bursts, data types %s "
+             "(want E-AC3 bursts, type 21)" % (len(data), len(bursts), sorted(types)))
+    print("passthrough: ok (%d E-AC3 bursts)" % len(bursts))
+
+
+def check_passthrough_trick(client, media, work):
+    """--passthrough, fast forward and rewind: VDR sends no audio in I-frame
+    trick play, and mpv closes its audio output when the track is switched
+    off. Reopening a passthrough output right afterwards stalls on PipeWire
+    (lessons.md), so the client fills trick play with silent frames of the
+    track's codec: the audio output must be opened once and stay open, and
+    trick play must still show pictures."""
+    mock, port, mock_log = start_mock(media, work, "passthrough-trick")
+    try:
+        global CLIENT_LOG
+        CLIENT_LOG = os.path.join(work, "passthrough-trick-client.log")
+        with open(CLIENT_LOG, "w") as log:
+            rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
+                                  "--passthrough=eac3", "-vv", "--no-reconnect",
+                                  "--exit-after", "15", "--script-keys",
+                                  "sleep:2500,FORWARD,sleep:2500,PLAY,sleep:2000,"
+                                  "REWIND,sleep:2500,PLAY,sleep:2000"]
+                                 + os.environ.get("VDRFE_ARGS", "").split(),
+                                 stdout=log, stderr=subprocess.STDOUT, timeout=60)
+    finally:
+        mock.terminate()
+        mock.wait()
+    if rc != 0:
+        fail("passthrough trick play: client exit code %d" % rc)
+    lines = open(CLIENT_LOG, errors="replace").read().splitlines()
+    opened = [l for l in lines if "AO: [" in l]
+    if not opened or "spdif-eac3" not in opened[0]:
+        fail("passthrough trick play: no E-AC3 passthrough output: %s" % opened[:1])
+    if len(opened) != 1:
+        fail("passthrough trick play: audio output opened %d times (closed for trick "
+             "play and reopened)" % len(opened))
+    keys = [l for l in lines if re.search(r"\] key (FORWARD|REWIND)", l)]
+    pictures = [l for l in lines if "trick picture" in l]
+    if len(keys) != 2 or len(pictures) < 4:
+        fail("passthrough trick play: %d trick keys, %d trick pictures" %
+             (len(keys), len(pictures)))
+    # playback goes on after the last PLAY
+    pos = [float(m.group(1)) for l in lines[[i for i, l in enumerate(lines)
+                                             if "key PLAY" in l][-1]:]
+           for m in [re.search(r"status: pos ([-0-9.]+)", l)] if m]
+    if len(pos) < 2 or pos[-1] - max(pos[0], 0) < 1:
+        fail("passthrough trick play: replay did not continue after PLAY: %s" % pos)
+    print("passthrough trick play: ok (%d trick pictures, one audio output)" % len(pictures))
 
 
 def check_escape(client, media, work, hotkeys):
@@ -330,6 +414,8 @@ def main():
     # --- Escape
     check_rewind_to_start(client, media, work)
     check_last_mark_slow_link(client, media, work)
+    check_passthrough(client, media, work)
+    check_passthrough_trick(client, media, work)
     check_escape(client, media, work, hotkeys=True)
     check_escape(client, media, work, hotkeys=False)
 

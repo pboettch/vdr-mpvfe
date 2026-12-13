@@ -124,8 +124,9 @@ bool MpvPlayer::init(std::string &error)
     opt(kv.first.c_str(), kv.second);
   if (!opts_.vo.empty())
     opt("vo", mpv_driver_list(opts_.vo));
-  if (!opts_.ao.empty())
-    opt("ao", mpv_driver_list(opts_.ao));
+  // ao; Dolby / DTS passthrough (xine: pulseaudio_a52_pass_through)
+  for (const auto &kv : audio_mpv_options(opts_))
+    opt(kv.first.c_str(), kv.second);
   for (const auto &kv : opts_.mpv_options)
     opt(kv.first.c_str(), kv.second);
 
@@ -392,16 +393,20 @@ void MpvPlayer::apply_mute()
   set_flag("mute", volume_mute_ || trick_ || speed_ != 1.0);
 }
 
-void MpvPlayer::set_playback(double speed, bool trick, bool iframes)
+void MpvPlayer::set_playback(double speed, bool trick, bool iframes, bool iframe_audio)
 {
   std::lock_guard<std::mutex> lk(state_mutex_);
-  speed_ = speed;
-  trick_ = trick;
-  if (iframes != iframes_.load()) {
-    iframes_ = iframes;
-    if (iframes) {
+  speed_   = speed;
+  trick_   = trick;
+  iframes_ = iframes;
+  bool off = iframes && !iframe_audio;
+  if (off != audio_off_.load()) {
+    audio_off_ = off;
+    if (off) {
       // no audio in I-frame trick play; a selected audio track would make
-      // mpv wait for audio data forever
+      // mpv wait for audio data forever. With passthrough the session sends
+      // silence instead and the track stays: closing and reopening the
+      // passthrough output stalls on PipeWire (lessons).
       const char *no = "no";
       mpv_set_property_async(mpv_, 0, "aid", MPV_FORMAT_STRING, &no);
     } else {
@@ -466,7 +471,7 @@ void MpvPlayer::set_audio_pid(int pid)
 void MpvPlayer::apply_audio_pid()
 {
   int pid = pending_apid_;
-  if (pid < 0 || iframes_)
+  if (pid < 0 || audio_off_)
     return;
   mpv_node list;
   if (mpv_get_property(mpv_, "track-list", MPV_FORMAT_NODE, &list) < 0)

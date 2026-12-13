@@ -47,6 +47,9 @@ public:
   int64_t original_for(int64_t t) const;
   bool has_timeline() const { return !map_.empty(); }
   size_t pictures() const { return pictures_; }  // groups started so far
+  int64_t interval() const { return interval_; }
+  // synthetic time of the oldest picture still remembered (-1: none)
+  int64_t first_picture() const { return map_.empty() ? -1 : map_.front().first; }
   const H264Renumber &renumber() const { return renumber_; }
   std::pair<int64_t, int64_t> last_picture() const
   {

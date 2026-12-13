@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "options.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <iterator>
 #include <cstdlib>
 #include <cstring>
 
@@ -34,6 +36,10 @@ void usage(const char *prog)
     "      --vo=DRIVER           mpv video output (default: mpv's choice; list:\n"
     "                            mpv --vo=help); falls back to mpv's choice\n"
     "      --ao=DRIVER           mpv audio output (list: mpv --ao=help)\n"
+    "      --passthrough[=LIST]  send these audio codecs undecoded to the output\n"
+    "                            (S/PDIF or HDMI to a receiver): ac3, eac3, dts,\n"
+    "                            dts-hd, truehd; alone: ac3. List only what the\n"
+    "                            output takes: a refused codec stops playback\n"
     "  -k, --keys=MODE           xkeysym: send keys like vdr-sxfe (\"XKeySym Up\",\n"
     "                            mapped by VDR's remote.conf; default)\n"
     "                            vdr: send VDR key names directly (\"Menu\", \"Ok\")\n"
@@ -164,6 +170,16 @@ int parse_options(int argc, char **argv, Options &o)
       o.vo = v;
     } else if (take_value(a, "--ao", nullptr, i, argc, argv, v)) {
       o.ao = v;
+    } else if (!std::strcmp(a, "--passthrough")) {
+      o.passthrough = "ac3";  // never takes the next argument: it may be the host
+    } else if (!std::strncmp(a, "--passthrough=", 14)) {
+      o.passthrough = a + 14;
+      std::string bad;
+      if (!valid_passthrough(o.passthrough, bad)) {
+        std::fprintf(stderr, "invalid --passthrough codec '%s' (ac3, eac3, dts, dts-hd, truehd)\n",
+                     bad.c_str());
+        return 2;
+      }
     } else if (take_value(a, "--title", nullptr, i, argc, argv, v)) {
       o.title = v;
     } else if (take_value(a, "--keys", "-k", i, argc, argv, v)) {
@@ -227,6 +243,23 @@ void split_geometry(const std::string &g, std::string &size, std::string &pos)
 
 } // namespace
 
+bool valid_passthrough(const std::string &codecs, std::string &bad)
+{
+  static const char *known[] = {"ac3", "eac3", "dts", "dts-hd", "truehd"};
+  size_t start = 0;
+  for (;;) {
+    size_t comma = codecs.find(',', start);
+    std::string c = codecs.substr(start, comma == std::string::npos ? comma : comma - start);
+    if (std::find(std::begin(known), std::end(known), c) == std::end(known)) {
+      bad = c;
+      return false;
+    }
+    if (comma == std::string::npos)
+      return true;
+    start = comma + 1;
+  }
+}
+
 std::string window_geometry(const Options &o)
 {
   std::string size, pos;
@@ -272,6 +305,29 @@ std::string mpv_driver_list(const std::string &name)
   if (name.empty() || name.back() == ',')
     return name;
   return name + ",";  // trailing comma: mpv falls back to its own choice
+}
+
+std::vector<std::pair<std::string, std::string>> audio_mpv_options(const Options &o)
+{
+  std::vector<std::pair<std::string, std::string>> r;
+  if (o.passthrough.empty()) {
+    if (!o.ao.empty())
+      r.emplace_back("ao", mpv_driver_list(o.ao));
+    return r;
+  }
+  // No fallback to mpv's own choice: a refused format must end in decoding,
+  // not in the next driver (pipewire accepts the format and stalls).
+#ifdef _WIN32
+  if (!o.ao.empty())
+    r.emplace_back("ao", o.ao);
+#else
+  r.emplace_back("ao", o.ao.empty() ? "pulse,alsa" : o.ao);
+#endif
+  r.emplace_back("audio-spdif", o.passthrough);
+  // Keep the output running with silence while paused: a corked PulseAudio
+  // passthrough stream left the HDMI output repeating its last buffer.
+  r.emplace_back("audio-stream-silence", "yes");
+  return r;
 }
 
 bool use_xwayland(const Options &o, bool wayland, bool x11)

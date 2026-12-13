@@ -92,6 +92,41 @@ Kv window_opts(std::vector<std::string> args)
 
 } // namespace
 
+TEST(options_passthrough)
+{
+  Options o;
+  CHECK_EQ(parse({"vdr"}, o), 0);
+  CHECK(o.passthrough.empty());  // mpv decodes everything
+
+  Options a;  // alone: AC3, and the next argument stays the host
+  CHECK_EQ(parse({"--passthrough", "vdr"}, a), 0);
+  CHECK_EQ(a.passthrough, std::string("ac3"));
+  CHECK_EQ(a.host, std::string("vdr"));
+
+  Options l;
+  CHECK_EQ(parse({"--passthrough=ac3,eac3,dts-hd"}, l), 0);
+  CHECK_EQ(l.passthrough, std::string("ac3,eac3,dts-hd"));
+
+  CHECK(audio_mpv_options(o).empty());
+  Options ao;
+  CHECK_EQ(parse({"--ao=alsa"}, ao), 0);
+  CHECK(audio_mpv_options(ao) == Kv({{"ao", "alsa,"}}));
+#ifndef _WIN32
+  // PulseAudio, no fallback to other drivers, no pause of the output
+  CHECK(audio_mpv_options(a) == Kv({{"ao", "pulse,alsa"}, {"audio-spdif", "ac3"},
+                                    {"audio-stream-silence", "yes"}}));
+  Options pa;
+  CHECK_EQ(parse({"--passthrough", "--ao=alsa"}, pa), 0);
+  CHECK(audio_mpv_options(pa) == Kv({{"ao", "alsa"}, {"audio-spdif", "ac3"},
+                                     {"audio-stream-silence", "yes"}}));
+#endif
+
+  Options bad;
+  CHECK_EQ(parse({"--passthrough=ac3,mp2"}, bad), 2);
+  CHECK_EQ(parse({"--passthrough="}, bad), 2);
+  CHECK_EQ(parse({"--passthrough=ac3,"}, bad), 2);
+}
+
 TEST(options_window_mpv_options)
 {
   CHECK(window_opts({}) == Kv({{"autofit", "1280x720"}}));

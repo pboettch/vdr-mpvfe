@@ -15,7 +15,8 @@ test against a real VDR.
 
 - `src/core` — protocol logic without I/O: session state machine (flush/discard, trick speed,
   sync replies, STC), OSD decoders and compositor, PAT/PMT cache, trick play retiming
-  (`TsRetimer`) and H.264 renumbering (`H264Renumber`), key mapping. Fully unit tested.
+  (`TsRetimer`), H.264 renumbering (`H264Renumber`), silent passthrough audio for trick play
+  (`SilentAudio`), key mapping. Fully unit tested.
 - `src/net` — sockets, control/data connections, LAN discovery.
 - `src/app` — libmpv player (`MpvPlayer`, stream callback `vdrfe://<generation>`), options, main.
 - `tests/` — unit tests (`minitest.h`, `build/vdrfe_tests [filter]`).

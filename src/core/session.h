@@ -8,6 +8,7 @@
 
 #include "osd_compositor.h"
 #include "stream_parsers.h"
+#include "silent_audio.h"
 #include "ts_psi.h"
 #include "ts_retime.h"
 
@@ -38,10 +39,11 @@ public:
 
   // Playback speed control. speed: 0 = paused, 1 = normal, 0.5 = slow,
   // 4 = fast. `trick` is set for trick modes (no audio output).
-  // `iframes`: the stream carries only I-frames, without audio, with
-  // timestamps rewritten by the session; play it at `speed` with audio
-  // tracks disabled.
-  virtual void set_playback(double speed, bool trick, bool iframes) = 0;
+  // `iframes`: the stream carries only I-frames, with timestamps rewritten
+  // by the session; play it at `speed`. Audio tracks are disabled unless
+  // `iframe_audio`: then the session adds silent frames to the selected
+  // track (passthrough, see SilentAudio) and it stays selected.
+  virtual void set_playback(double speed, bool trick, bool iframes, bool iframe_audio) = 0;
   virtual void set_still(bool still) = 0;
   // End stream generation `gen` once its queued data has been played: the
   // demuxer and decoder then hand out the pictures they still hold, and
@@ -123,6 +125,11 @@ public:
   // Called after each GETSTC answered (wakes the pushing thread).
   std::function<void()> on_stc_poll;
 
+  // Audio codecs passed undecoded to the output ("ac3,eac3", mpv's
+  // audio-spdif; empty: none). With AC-3 or E-AC-3 among them, I-frame
+  // trick play keeps a matching selected track alive with silence.
+  void set_passthrough(const std::string &codecs);
+
   Stats stats() const
   {
     std::lock_guard<std::mutex> lk(mutex_);
@@ -153,6 +160,8 @@ private:
   TsPsiCache psi_;
   TsRetimer  retime_;             // I-frame trick mode timestamps
   bool       iframe_mode_ = false;  // last set_playback(..., iframes)
+  SilentAudio silent_;            // silence for passthrough in trick play
+  std::string passthrough_;
   std::chrono::steady_clock::time_point last_data_{};  // last stream data
   uint64_t   ended_gen_   = UINT64_MAX;  // generation ended by tick()
   int64_t    last_stc_    = -1;  // last position reported to the server

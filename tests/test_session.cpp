@@ -15,7 +15,8 @@ struct FakePlayer : IPlayer {
   int restarts = 0;
   double speed = 1;
   bool pes = false;
-  bool trick = false, iframes = false, still = false, live = false, deint = false;
+  bool trick = false, iframes = false, iframe_audio = false, still = false, live = false,
+       deint = false;
   int volume = -1, delay = 0, audio_pid = -1, osd_changes = 0, drain_result = 0;
   int64_t stc_value = 900000;
   std::vector<uint64_t> ended;
@@ -33,7 +34,13 @@ struct FakePlayer : IPlayer {
       data.insert(data.end(), d, d + n);
     return true;
   }
-  void set_playback(double s, bool t, bool i) override { speed = s; trick = t; iframes = i; }
+  void set_playback(double s, bool t, bool i, bool a) override
+  {
+    speed = s;
+    trick = t;
+    iframes = i;
+    iframe_audio = a;
+  }
   void set_still(bool s) override { still = s; }
   void end_stream(uint64_t g) override { ended.push_back(g); }
   void set_live(bool l) override { live = l; }
@@ -99,6 +106,69 @@ std::vector<uint8_t> video_pes(int64_t pts)
   std::copy(std::begin(h), std::end(h), p.begin());
   TsRetimer::write_ts(&p[13], 2, pts);
   return p;
+}
+
+// PAT + PMT: H.264 video on pid 0x100 and an audio track on pid 0x101,
+// DVB style (private stream 0x06 with an AC-3 (0x6a) or E-AC-3 (0x7a)
+// descriptor)
+std::vector<uint8_t> psi_with_audio(uint8_t descriptor)
+{
+  std::vector<uint8_t> v = psi_header();
+  std::fill(v.begin() + 188, v.end(), 0xff);
+  const uint8_t pmt_h[] = {0x47, 0x40, 0x84, 0x10, 0x00, 0x02, 0xb0, 0x1a, 0x00, 0x01, 0xc1,
+                           0x00, 0x00, 0xe1, 0x00, 0xf0, 0x00, 0x1b, 0xe1, 0x00, 0xf0, 0x00,
+                           0x06, 0xe1, 0x01, 0xf0, 0x03, descriptor, 0x01, 0x00, 0, 0, 0, 0};
+  std::copy(std::begin(pmt_h), std::end(pmt_h), v.begin() + 188);
+  return v;
+}
+
+// TS packet starting an audio PES on pid 0x101 (VDR's selected track)
+std::vector<uint8_t> audio_pes(int64_t pts)
+{
+  std::vector<uint8_t> p(188, 0xff);
+  const uint8_t h[] = {0x47, 0x41, 0x01, 0x10, 0, 0, 1, 0xbd, 0, 0, 0x80, 0x80, 5};
+  std::copy(std::begin(h), std::end(h), p.begin());
+  TsRetimer::write_ts(&p[13], 2, pts);
+  p[18] = 0x0b;
+  p[19] = 0x77;
+  return p;
+}
+
+// PTS of the audio PES (pid 0x101) in a TS byte stream, and whether each
+// carries an AC-3 frame (sync word) of 768 bytes in TS packets of 188
+std::vector<int64_t> audio_pts(const std::vector<uint8_t> &ts, bool *frames_ok = nullptr)
+{
+  std::vector<int64_t> r;
+  bool ok = true;
+  size_t frame_bytes = 0;
+  bool in_frame = false;
+  for (size_t o = 0; o + 188 <= ts.size(); o += 188) {
+    const uint8_t *p = &ts[o];
+    if (p[0] != 0x47 || (((p[1] & 0x1f) << 8) | p[2]) != 0x101)
+      continue;
+    size_t h = 4;
+    if (p[3] & 0x20)
+      h += 1 + p[4];
+    if (p[1] & 0x40) {
+      if (in_frame && frame_bytes != 768)
+        ok = false;
+      if (p[h + 3] != 0xbd)
+        ok = false;
+      r.push_back(TsRetimer::read_ts(p + h + 9));
+      size_t data = h + 9 + p[h + 8];
+      if (p[data] != 0x0b || p[data + 1] != 0x77)
+        ok = false;
+      frame_bytes = 188 - data;
+      in_frame = true;
+    } else {
+      frame_bytes += 188 - h;
+    }
+  }
+  if (in_frame && frame_bytes != 768)
+    ok = false;
+  if (frames_ok)
+    *frames_ok = ok;
+  return r;
 }
 
 } // namespace
@@ -431,4 +501,93 @@ TEST(session_pushed_stc_reports_newest_trick_picture_in_tight_loop)
   for (int i = 0; i < 10; i++)
     f.s.handle_line("GETSTC");
   CHECK_EQ(f.s.stc_push_line(), std::string("STC 540000"));
+}
+
+TEST(session_passthrough_trick_play_fills_silence)
+{
+  // mpv closes its audio output when the track is deselected for I-frame
+  // trick play; with passthrough, reopening it stalls on PipeWire. So the
+  // session keeps the AC-3 track alive with silent frames on the trick
+  // play timeline.
+  Fixture f;
+  f.s.set_passthrough("ac3");
+  f.frame(0, psi_with_audio(0x6a));
+  f.frame(376, audio_pes(800000));  // VDR's selected track: pid 0x101
+  f.s.handle_line("DISCARD 564 0");
+  f.s.handle_line("TRICKSPEED -12 Backwards");
+  CHECK(f.player.iframes && f.player.iframe_audio);
+  uint64_t pos = 564;
+  for (int i = 0; i < 3; i++) {
+    f.frame(pos, video_pes(900000 - i * 180000));
+    pos += 188;
+  }
+  // pictures at 900000, +3600, +7200: silence from the first picture to one
+  // interval (3600) past the newest, in 32 ms frames
+  bool frames_ok = false;
+  std::vector<int64_t> pts = audio_pts(f.player.data, &frames_ok);
+  CHECK(frames_ok);
+  CHECK_EQ(pts.size(), size_t(4));
+  for (size_t i = 0; i < pts.size(); i++)
+    CHECK_EQ(pts[i], 900000 + int64_t(i) * SilentAudio::kFrameTicks);
+  // more pictures continue the audio without a gap
+  f.frame(pos, video_pes(900000 - 3 * 180000));
+  pts = audio_pts(f.player.data);
+  CHECK_EQ(pts.size(), size_t(5));
+  CHECK_EQ(pts.back(), 900000 + 4 * SilentAudio::kFrameTicks);
+  // a flush within trick play starts a new timeline
+  f.s.handle_line("DISCARD 2000 0");
+  f.frame(2000, video_pes(300000));
+  pts = audio_pts(f.player.data);
+  CHECK(!pts.empty());
+  CHECK_EQ(pts.front(), 300000);
+  // back to play: no more silence, the track is VDR's again
+  f.s.handle_line("TRICKSPEED 1");
+  CHECK(!f.player.iframes && !f.player.iframe_audio);
+  f.s.handle_line("DISCARD 3000 0");
+  f.frame(3000, video_pes(400000));
+  CHECK(audio_pts(f.player.data).empty());
+}
+
+TEST(session_trick_play_without_matching_passthrough_has_no_audio)
+{
+  // no passthrough: the track is switched off as before
+  {
+    Fixture f;
+    f.frame(0, psi_with_audio(0x6a));
+    f.frame(376, audio_pes(800000));
+    f.s.handle_line("DISCARD 564 0");
+    f.s.handle_line("TRICKSPEED -12 Backwards");
+    CHECK(f.player.iframes && !f.player.iframe_audio);
+    f.frame(564, video_pes(900000));
+    f.frame(752, video_pes(720000));
+    CHECK(audio_pts(f.player.data).empty());
+  }
+  // E-AC-3 track, passthrough only for AC-3: mpv decodes it, no silence
+  {
+    Fixture f;
+    f.s.set_passthrough("ac3,dts");
+    f.frame(0, psi_with_audio(0x7a));
+    f.frame(376, audio_pes(800000));
+    f.s.handle_line("DISCARD 564 0");
+    f.s.handle_line("TRICKSPEED -12 Backwards");
+    CHECK(!f.player.iframe_audio);
+    f.frame(564, video_pes(900000));
+    f.frame(752, video_pes(720000));
+    CHECK(audio_pts(f.player.data).empty());
+  }
+  // E-AC-3 with eac3 passthrough: silence too
+  {
+    Fixture f;
+    f.s.set_passthrough("eac3");
+    f.frame(0, psi_with_audio(0x7a));
+    f.frame(376, audio_pes(800000));
+    f.s.handle_line("DISCARD 564 0");
+    f.s.handle_line("TRICKSPEED -12 Backwards");
+    CHECK(f.player.iframe_audio);
+    f.frame(564, video_pes(900000));
+    f.frame(752, video_pes(720000));
+    bool frames_ok = false;
+    CHECK_EQ(audio_pts(f.player.data, &frames_ok).size(), size_t(3));
+    CHECK(frames_ok);
+  }
 }

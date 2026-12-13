@@ -25,6 +25,10 @@ Works against VDR 2.6 / xineliboutput 2.3 (TCP transport):
   the next keyframe)
 * live TV and recordings in H.264 and MPEG-2, including recordings from
   VDR before 1.7 (PES format)
+* Dolby Digital passthrough to a receiver (`--passthrough`, S/PDIF or HDMI),
+  through PulseAudio; measured with AC-3 over HDMI on PipeWire 1.4 / mpv
+  0.40, including pause, fast forward/rewind (silent frames keep the
+  output open, as xine did) and jumps
 * automatic reconnect, server discovery on the LAN
 * slow links (VPN, DSL): VDR's position requests are answered ahead of
   time, so replay should not stall where VDR 2.8 asks once per frame
@@ -52,6 +56,15 @@ Fast rewind into the start of an HD recording: VDR sends the last pictures
 it has buffered very slowly once it reaches the start, so replay continues
 after about 4.5 s from the earliest picture it has sent, which can be ~20 s
 into the recording, not from the very beginning.
+
+Passthrough: list only codecs the audio output takes. When it refuses one
+(an E-AC-3 track on an output that only takes AC-3), mpv switches to
+decoding but playback then stops. PulseAudio shows what an output takes:
+`pactl list sinks`, "Formats". mpv's own PipeWire output stalls with
+passthrough, so `--passthrough` uses PulseAudio (PipeWire's PulseAudio
+server is fine) unless `--ao` names another output. Fast forward/rewind
+keeps AC-3 and E-AC-3 outputs open with silence; with a DTS or TrueHD
+track the output is closed and reopened, which can stall on PipeWire.
 
 ## Building
 
@@ -97,6 +110,7 @@ Options (see `--help`):
 | `--no-border` | window without title bar and frame |
 | `--hwdec MODE` | mpv hardware decoding (`auto-safe` default, `no`, `vaapi`, ...) |
 | `--vo`, `--ao` | mpv video / audio output (`mpv --vo=help`, `mpv --ao=help` list them); mpv's own choice if the named one fails |
+| `--passthrough[=LIST]` | send Dolby / DTS undecoded to the audio output, for a receiver (vdr-sxfe: xine's `pulseaudio_a52_pass_through`). `LIST` of `ac3`, `eac3`, `dts`, `dts-hd`, `truehd`; alone: `ac3`. Uses PulseAudio unless `--ao` is given; pick the device with `-o audio-device=...` |
 | `-k`, `--keys xkeysym\|vdr` | key mode (below) |
 | `--no-hotkeys` | do not handle F11 / Esc / Ctrl+Q locally |
 | `--no-reconnect` | exit when the connection is lost |
@@ -193,7 +207,10 @@ ctest --test-dir build --output-on-failure
   the position reported to the server follows them and replay resumes
   there, also when rewinding into the start of the recording while the
   last pictures trickle in, and replay up to the last cut mark over a
-  link with 40 ms round trip time (VDR 2.8 polling). The HD test channel uses open GOPs (non-IDR keyframes) like
+  link with 40 ms round trip time (VDR 2.8 polling), and that
+  `--passthrough` hands E-AC-3 to the audio output as IEC 61937 bursts
+  and keeps that output open through fast forward/rewind. The HD test
+  channel uses open GOPs (non-IDR keyframes) like
   broadcasts. Needs Python 3, Pillow and ffmpeg.
 
 The mock server is also handy for development without a VDR:
