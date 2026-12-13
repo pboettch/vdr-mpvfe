@@ -33,8 +33,15 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+CLIENT_LOG = None  # printed on failure (CI keeps no files)
+
+
 def fail(msg):
     print("FAIL:", msg)
+    if CLIENT_LOG and os.path.exists(CLIENT_LOG):
+        lines = open(CLIENT_LOG, errors="replace").read().splitlines()
+        print("--- last lines of %s" % CLIENT_LOG)
+        print("\n".join(lines[-60:]))
     sys.exit(1)
 
 
@@ -61,7 +68,9 @@ def check_rewind_to_start(client, media, work):
     position has not moved for 3 s)."""
     mock, port, mock_log = start_mock(media, work, "rewind-start")
     try:
-        with open(os.path.join(work, "rewind-start-client.log"), "w") as log:
+        global CLIENT_LOG
+        CLIENT_LOG = os.path.join(work, "rewind-start-client.log")
+        with open(CLIENT_LOG, "w") as log:
             rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
                                   "-vv", "--no-reconnect", "--exit-after", "11",
                                   "--script-keys", "sleep:3000,REWIND,sleep:6000"]
@@ -97,7 +106,9 @@ def check_escape(client, media, work, hotkeys):
     extra = [] if hotkeys else ["--no-hotkeys"]
     try:
         t0 = time.time()
-        with open(os.path.join(work, name + "-client.log"), "w") as log:
+        global CLIENT_LOG
+        CLIENT_LOG = os.path.join(work, name + "-client.log")
+        with open(CLIENT_LOG, "w") as log:
             rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
                                   "-v", "--no-reconnect", "--exit-after", "12",
                                   "--script-keys", "sleep:500,ESC"] + extra
@@ -153,6 +164,8 @@ def main():
     osd_dir = os.path.join(work, "osd")
     os.makedirs(osd_dir)
     client_log = os.path.join(work, "client.log")
+    global CLIENT_LOG
+    CLIENT_LOG = client_log
 
     mock, port, mock_log = start_mock(media, work, "mock")
     try:

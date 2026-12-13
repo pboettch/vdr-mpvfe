@@ -141,6 +141,11 @@ bool MpvPlayer::init(std::string &error)
     error = std::string("cannot register stream protocol: ") + mpv_error_string(r);
     return false;
   }
+  if (char *v = mpv_get_property_string(mpv_, "mpv-version")) {
+    loadfile_index_ = loadfile_takes_index(v);
+    log(2, std::string(v) + (loadfile_index_ ? "" : ": loadfile without index argument"));
+    mpv_free(v);
+  }
   mpv_observe_property(mpv_, 1, "osd-width", MPV_FORMAT_INT64);
   mpv_observe_property(mpv_, 2, "osd-height", MPV_FORMAT_INT64);
   mpv_observe_property(mpv_, 3, "track-list/count", MPV_FORMAT_INT64);
@@ -350,9 +355,11 @@ uint64_t MpvPlayer::restart_stream(const std::vector<uint8_t> &prefix)
     fopts += "demuxer-lavf-analyzeduration=0.05,vd-lavc-threads=1,hwdec=no,"
             "cache-pause=no,vd-lavc-o=%" + std::to_string(lavc.size()) + "%" + lavc;
   }
+  // mpv 0.38 added an index argument before the options
   const char *cmd[] = {"loadfile", url.c_str(), "replace", "-1", fopts.c_str(), nullptr};
+  const char *old[] = {"loadfile", url.c_str(), "replace", fopts.c_str(), nullptr};
   if (mpv_)
-    mpv_command_async(mpv_, 0, cmd);
+    mpv_command_async(mpv_, 0, loadfile_index_ ? cmd : old);
   log(2, "stream restart (generation " + std::to_string(gen) + ")");
   return gen;
 }

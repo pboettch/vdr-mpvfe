@@ -58,4 +58,9 @@ std::string mpv_driver_list(const std::string &name);
 // position. wayland/x11: WAYLAND_DISPLAY / DISPLAY are set.
 bool use_xwayland(const Options &o, bool wayland, bool x11);
 
+// Does this mpv (its "mpv-version" property, e.g. "mpv v0.42.0" or
+// "mpv 0.37.0") take the loadfile index argument (mpv >= 0.38)? Unknown
+// versions are assumed new.
+bool loadfile_takes_index(const std::string &mpv_version);
+
 } // namespace vdrfe

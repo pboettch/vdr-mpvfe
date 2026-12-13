@@ -58,7 +58,9 @@ endif()
 # ---------------------------------------------------------------- client
 if(VDRFE_BUILD_CLIENT)
   find_package(PkgConfig QUIET)
-  if(PkgConfig_FOUND)
+  # Not on Windows: MSYS2's pkg-config reports MSYS paths (/ucrt64/include)
+  # that a native CMake cannot use; the search below finds libmpv there.
+  if(PkgConfig_FOUND AND NOT WIN32)
     pkg_check_modules(MPV IMPORTED_TARGET mpv>=2.2)
   endif()
   if(MPV_FOUND)

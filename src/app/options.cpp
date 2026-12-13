@@ -287,4 +287,14 @@ bool use_xwayland(const Options &o, bool wayland, bool x11)
   return true;
 }
 
+bool loadfile_takes_index(const std::string &mpv_version)
+{
+  size_t p = mpv_version.find_first_of("0123456789");
+  int major = 0, minor = 0;
+  if (p == std::string::npos ||
+      std::sscanf(mpv_version.c_str() + p, "%d.%d", &major, &minor) != 2)
+    return true;
+  return major > 0 || minor >= 38;
+}
+
 } // namespace vdrfe

@@ -155,3 +155,13 @@ TEST(options_reject_bad_size)
   Options z;
   CHECK_EQ(parse({"--height=0"}, z), 2);
 }
+
+TEST(options_mpv_loadfile_syntax_by_version)
+{
+  CHECK(!loadfile_takes_index("mpv 0.37.0"));  // Ubuntu 24.04
+  CHECK(!loadfile_takes_index("mpv v0.36.0-dirty"));
+  CHECK(loadfile_takes_index("mpv 0.38.0"));
+  CHECK(loadfile_takes_index("mpv v0.42.0"));
+  CHECK(loadfile_takes_index("mpv 1.0.0"));
+  CHECK(loadfile_takes_index("mpv git-unknown"));
+}

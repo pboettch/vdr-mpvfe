@@ -94,6 +94,7 @@ private:
   std::atomic<bool> iframes_{false};  // I-frame trick play, audio off
   std::atomic<bool> pes_{false};      // PES stream (old recording)
   std::atomic<bool> shown_{false};    // a picture of the current stream shown
+  bool   loadfile_index_ = true;      // mpv >= 0.38 loadfile syntax
   bool   live_  = false;
   bool   volume_mute_ = false;
   double sync_speed_ = 1.0;  // live drift compensation
