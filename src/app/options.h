@@ -13,7 +13,10 @@ struct Options {
   std::string host;            // empty: auto discovery
   int         port = 37890;
   bool        fullscreen = false;
-  std::string geometry;        // mpv --geometry / --autofit value
+  bool        border = true;   // window decorations (title bar)
+  std::string geometry;        // --geometry as given (mpv syntax)
+  int         width = 0;       // --width / --height override the size
+  int         height = 0;     // of --geometry (0: not given)
   std::string hwdec = "auto-safe";
   std::string vo;
   std::string ao;
@@ -37,5 +40,11 @@ struct Options {
 // Parse command line. Returns 0 to continue, otherwise the exit code
 // (help/version printed, or a usage error).
 int parse_options(int argc, char **argv, Options &o);
+
+// mpv --geometry value from --geometry, --width and --height ("" = none).
+std::string window_geometry(const Options &o);
+
+// Does the geometry place the window (+X+Y part)?
+bool geometry_has_position(const std::string &geometry);
 
 } // namespace vdrfe

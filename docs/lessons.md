@@ -86,6 +86,19 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   probing). Fine: FFmpeg's MPEG audio decoders handle all layers. The single "Error decoding
   audio" after a switch is the cut-off first frame.
 
+## Window and desktop
+
+- **vdr-sxfe quits on Escape** (in remote mode), so users map VDR's Back to BackSpace;
+  vdr-mpvfe does the same.
+- **A Wayland client cannot position its window.** With a position in `--geometry` mpv is
+  opened with `gpu-context=x11egl` (Xwayland). mpv parses X geometry like X does, including
+  `+-40` (40 px above the top edge), and puts it into WM_NORMAL_HINTS.
+- **KWin (KDE Plasma, Wayland session) keeps new windows inside the screen**: a window asked
+  at y = -40 lands at y = 960, whatever the hints (`PPosition` as mpv, `USPosition` plus
+  `XMoveWindow` after mapping as vdr-sxfe; checked with a plain Xlib window). Users who placed
+  vdr-sxfe at a negative offset to hide its title bar get that with `--no-border`: KWin puts a
+  borderless window right below its top panel.
+
 ## Testing
 
 - **A test proves something only if it fails without the fix.** The trick play test was checked

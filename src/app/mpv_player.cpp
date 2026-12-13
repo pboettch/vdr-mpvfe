@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
 #include <thread>
@@ -116,10 +117,21 @@ bool MpvPlayer::init(std::string &error)
   opt("sid", "no");  // VDR renders DVB subtitles itself, via the OSD
   if (opts_.fullscreen)
     opt("fullscreen", "yes");
-  if (!opts_.geometry.empty())
-    opt("geometry", opts_.geometry);
+  if (!opts_.border)
+    opt("border", "no");
+  std::string geometry = window_geometry(opts_);
+  if (!geometry.empty())
+    opt("geometry", geometry);
   else
     opt("autofit", "1280x720");
+  // Wayland does not let a window choose its position: when one is asked
+  // for, open the window through X11 (Xwayland), which the compositor
+  // places as asked. A gpu-context given with -o still wins (set below).
+  if (geometry_has_position(geometry) && std::getenv("WAYLAND_DISPLAY") &&
+      std::getenv("DISPLAY") && opts_.vo != "null") {
+    opt("gpu-context", "x11egl");
+    log(1, "window position given: using X11 (Xwayland), Wayland windows cannot be placed");
+  }
   if (!opts_.vo.empty())
     opt("vo", opts_.vo);
   if (!opts_.ao.empty())
@@ -155,7 +167,8 @@ void MpvPlayer::setup_input()
     sec << "F11 cycle fullscreen\n";
     sec << "MBTN_LEFT_DBL cycle fullscreen\n";
     sec << "Ctrl+q quit\n";
-    local = {"F11", "Ctrl+q"};
+    sec << "ESC quit\n";  // as vdr-sxfe; VDR's Back is usually BackSpace then
+    local = {"F11", "Ctrl+q", "ESC"};
   }
   sec << "CLOSE_WIN quit\n";
   for (const auto &k : mpv_bindable_keys()) {

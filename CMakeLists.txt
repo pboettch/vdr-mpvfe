@@ -106,7 +106,9 @@ if(VDRFE_BUILD_TESTS)
     tests/test_retime.cpp
     tests/test_h264_renumber.cpp
     tests/test_stream_buffer.cpp
+    tests/test_options.cpp
     src/app/stream_buffer.cpp
+    src/app/options.cpp
   )
   target_include_directories(vdrfe_tests PRIVATE tests src/app)
   target_link_libraries(vdrfe_tests PRIVATE vdrfe_core)

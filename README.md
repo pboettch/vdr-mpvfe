@@ -70,25 +70,41 @@ CI builds a Windows package (executable plus DLLs) as an artifact.
 vdr-mpvfe vdr.example.org          # or host:port, xvdr://host:port
 vdr-mpvfe                          # search the server on the local network
 vdr-mpvfe -f --keys=vdr vdrhost    # fullscreen, direct VDR keys
+vdr-mpvfe -g966x543+1596+0 --no-border vdrhost   # placed, no title bar
 ```
+
+The vdr-sxfe options `-g`, `-w`, `-h`, `-V` and `-v`/`-vvvv` are accepted
+with the same meaning, so an existing vdr-sxfe command line keeps working
+(`-V opengl` and other xine driver names leave the choice to mpv).
 
 Options (see `--help`):
 
 | option | |
 |---|---|
 | `-f`, `--fullscreen` | start fullscreen |
-| `-g`, `--geometry WxH` | window size |
+| `-g`, `--geometry WxH[+X+Y]` | window size and position (X style; `-X`/`-Y` from the right/bottom) |
+| `-w`, `--width W`, `-h`, `--height H` | window size (override the size of `-g`) |
+| `--no-border` | window without title bar and frame |
 | `--hwdec MODE` | mpv hardware decoding (`auto-safe` default, `no`, `vaapi`, ...) |
 | `--vo`, `--ao` | mpv video / audio output |
+| `-V`, `--video DRIVER` | as vdr-sxfe: xine driver names are ignored, others are `--vo` |
 | `-k`, `--keys xkeysym\|vdr` | key mode (below) |
-| `--no-hotkeys` | do not handle F11 / Ctrl+Q locally |
+| `--no-hotkeys` | do not handle F11 / Esc / Ctrl+Q locally |
 | `--no-reconnect` | exit when the connection is lost |
 | `-o`, `--mpv-option K=V` | any mpv option, e.g. `-o vo=gpu-next -o audio-device=...` |
 | `--use-mpv-config` | read the user's `mpv.conf` |
 | `-v` | more logging (`-vv` adds mpv and protocol traces) |
+| `-H`, `--help`, `--version` | help, version |
 
-Local hotkeys: **F11** or **double click** toggles fullscreen, **Ctrl+Q**
-quits. Everything else goes to VDR.
+Local hotkeys: **F11** or **double click** toggles fullscreen, **Esc** or
+**Ctrl+Q** quits (Esc as in vdr-sxfe, so VDR's Back is usually on
+Backspace). Everything else goes to VDR.
+
+Window position: Wayland does not let programs place their windows, so
+with a position in `-g` the window is opened through X11 (Xwayland).
+The window manager can still move it: KDE keeps windows inside the
+screen, so a negative offset that hid the title bar under vdr-sxfe has no
+effect there; use `--no-border` instead.
 
 ### Keys
 
@@ -100,14 +116,14 @@ quits. Everything else goes to VDR.
       XKeySym.Up         Up
       XKeySym.Return     Return
       XKeySym.m          m
-      XKeySym.Escape     Escape
+      XKeySym.BackSpace  BackSpace
 
 * `--keys=vdr`: VDR key names are sent directly, no `remote.conf` needed:
 
   | key | VDR | key | VDR |
   |---|---|---|---|
   | arrows | Up/Down/Left/Right | Enter | Ok |
-  | Esc, Backspace | Back | m, Home | Menu |
+  | Backspace (Esc with `--no-hotkeys`) | Back | m, Home | Menu |
   | F1–F4 | Red/Green/Yellow/Blue | 0–9 | 0–9 |
   | i, F5 | Info | Space | Play/Pause |
   | s | Stop | r | Record |

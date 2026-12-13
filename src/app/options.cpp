@@ -24,9 +24,17 @@ void usage(const char *prog)
     "\n"
     "Options:\n"
     "  -f, --fullscreen          start in fullscreen mode\n"
-    "  -g, --geometry=WxH[+X+Y]  initial window geometry (mpv syntax)\n"
+    "  -g, --geometry=WxH[+X+Y]  window size and position (X style, as mpv's\n"
+    "                            --geometry; -X/-Y count from the right/bottom)\n"
+    "      --no-border           window without title bar and frame (drag it with\n"
+    "                            the mouse)\n"
+    "  -w, --width=W             window width\n"
+    "  -h, --height=H            window height\n"
     "      --hwdec=MODE          mpv hardware decoding mode (default auto-safe)\n"
     "      --vo=DRIVER           mpv video output (default: mpv's choice)\n"
+    "  -V, --video=DRIVER        as vdr-sxfe: xine driver names (opengl, xv,\n"
+    "                            vdpau, ...) leave the choice to mpv, other\n"
+    "                            names are mpv video outputs\n"
     "      --ao=DRIVER           mpv audio output\n"
     "  -k, --keys=MODE           xkeysym: send keys like vdr-sxfe (\"XKeySym Up\",\n"
     "                            mapped by VDR's remote.conf; default)\n"
@@ -36,11 +44,17 @@ void usage(const char *prog)
     "      --title=TEXT          window title (default VDR)\n"
     "      --use-mpv-config      load the user's mpv.conf\n"
     "  -o, --mpv-option=K=V      pass an option to mpv (repeatable)\n"
-    "  -v, --verbose             more log output (repeat for protocol traces)\n"
-    "  -h, --help                show this help\n"
-    "  -V, --version             show version\n"
+    "  -v, --verbose             more log output (-vv, -vvv: protocol traces)\n"
+    "  -H, --help                show this help\n"
+    "      --version             show version\n"
     "\n"
-    "Local hotkeys: F11 or double click toggles fullscreen, Ctrl+Q quits.\n",
+    "Local hotkeys: F11 or double click toggles fullscreen, Esc or Ctrl+Q\n"
+    "quits (with --no-hotkeys they go to VDR).\n"
+    "\n"
+    "On Wayland a window cannot choose its position: with a position in\n"
+    "--geometry the window is opened through X11 (Xwayland) instead. Window\n"
+    "managers may keep a window inside the screen (KDE does): to have no\n"
+    "title bar, use --no-border rather than a negative offset.\n",
     prog);
 }
 
@@ -62,7 +76,40 @@ bool take_value(const char *arg, const char *longname, const char *shortname, in
     val = argv[++i];
     return true;
   }
+  // value attached to the short option, as getopt allows: -g800x450+0+0
+  if (shortname && std::strncmp(arg, shortname, 2) == 0 && arg[2]) {
+    val = arg + 2;
+    return true;
+  }
   return false;
+}
+
+// -v, -vv, -vvvv ...: number of v's, 0 if not that
+int verbose_flags(const char *a)
+{
+  if (a[0] != '-' || a[1] != 'v')
+    return 0;
+  int n = 0;
+  for (const char *c = a + 1; *c; c++, n++)
+    if (*c != 'v')
+      return 0;
+  return n;
+}
+
+// vdr-sxfe's -V names xine video drivers; mpv picks its own output for
+// those. Anything else is taken as an mpv --vo value.
+std::string vo_for_video_driver(std::string v)
+{
+  v = v.substr(0, v.find(':'));  // driver:device
+  static const char *xine[] = {"auto", "x11", "xshm", "xv", "xvmc", "xxmc", "vidix",
+                               "sdl", "opengl", "opengl2", "vdpau", "vaapi", "fb",
+                               "DirectFB", "directfb"};
+  for (const char *d : xine)
+    if (v == d)
+      return "";
+  if (v == "none")
+    return "null";
+  return v;
 }
 
 bool parse_target(std::string t, Options &o)
@@ -97,18 +144,20 @@ int parse_options(int argc, char **argv, Options &o)
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
     std::string v;
-    if (!std::strcmp(a, "-h") || !std::strcmp(a, "--help")) {
+    if (!std::strcmp(a, "-H") || !std::strcmp(a, "--help")) {
       usage(argv[0]);
       return 1;
-    } else if (!std::strcmp(a, "-V") || !std::strcmp(a, "--version")) {
+    } else if (!std::strcmp(a, "--version")) {
       std::printf("vdr-mpvfe " VDRFE_VERSION "\n");
       return 1;
     } else if (!std::strcmp(a, "-f") || !std::strcmp(a, "--fullscreen")) {
       o.fullscreen = true;
-    } else if (!std::strcmp(a, "-v") || !std::strcmp(a, "--verbose")) {
+    } else if (!std::strcmp(a, "--verbose")) {
       o.verbose++;
-    } else if (!std::strcmp(a, "-vv")) {
-      o.verbose += 2;
+    } else if (int n = verbose_flags(a)) {
+      o.verbose += n;
+    } else if (!std::strcmp(a, "--no-border")) {
+      o.border = false;
     } else if (!std::strcmp(a, "--no-hotkeys")) {
       o.hotkeys = false;
     } else if (!std::strcmp(a, "--no-reconnect")) {
@@ -117,10 +166,22 @@ int parse_options(int argc, char **argv, Options &o)
       o.use_mpv_config = true;
     } else if (take_value(a, "--geometry", "-g", i, argc, argv, v)) {
       o.geometry = v;
+    } else if (take_value(a, "--width", "-w", i, argc, argv, v) ||
+               take_value(a, "--height", "-h", i, argc, argv, v)) {
+      bool w = !std::strncmp(a, "--w", 3) || !std::strncmp(a, "-w", 2);
+      char *end = nullptr;
+      long n = std::strtol(v.c_str(), &end, 10);
+      if (v.empty() || *end || n <= 0 || n > 32767) {
+        std::fprintf(stderr, "invalid --%s '%s'\n", w ? "width" : "height", v.c_str());
+        return 2;
+      }
+      (w ? o.width : o.height) = int(n);
     } else if (take_value(a, "--hwdec", nullptr, i, argc, argv, v)) {
       o.hwdec = v;
     } else if (take_value(a, "--vo", nullptr, i, argc, argv, v)) {
       o.vo = v;
+    } else if (take_value(a, "--video", "-V", i, argc, argv, v)) {
+      o.vo = vo_for_video_driver(v);
     } else if (take_value(a, "--ao", nullptr, i, argc, argv, v)) {
       o.ao = v;
     } else if (take_value(a, "--title", nullptr, i, argc, argv, v)) {
@@ -167,6 +228,33 @@ int parse_options(int argc, char **argv, Options &o)
     }
   }
   return 0;
+}
+
+std::string window_geometry(const Options &o)
+{
+  // split "WxH+X+Y" into size and position ("+X+Y", "-X+Y", ...)
+  std::string size = o.geometry, pos;
+  size_t p = size.find_first_of("+-");
+  if (p != std::string::npos) {
+    pos = size.substr(p);
+    size.resize(p);
+  }
+  if (o.width || o.height) {
+    size_t x      = size.find('x');
+    std::string w = x == std::string::npos ? size : size.substr(0, x);
+    std::string h = x == std::string::npos ? "" : size.substr(x + 1);
+    if (o.width)
+      w = std::to_string(o.width);
+    if (o.height)
+      h = std::to_string(o.height);
+    size = h.empty() ? w : w + "x" + h;
+  }
+  return size + pos;
+}
+
+bool geometry_has_position(const std::string &geometry)
+{
+  return geometry.find_first_of("+-") != std::string::npos;
 }
 
 } // namespace vdrfe

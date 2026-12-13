@@ -13,6 +13,7 @@ the mock server, drives it with scripted key presses and checks the result:
   * trick play: fast forward and fast rewind show pictures, the position
     reported to the server (GETSTC) runs in the trick direction, and replay
     resumes where the trick play got to
+  * Escape closes the client (as vdr-sxfe); with --no-hotkeys it goes to VDR
 
 Usage: run_integration.py <vdr-mpvfe binary> [media dir]
 """
@@ -32,6 +33,55 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def fail(msg):
     print("FAIL:", msg)
     sys.exit(1)
+
+
+def start_mock(media, work, name):
+    """Start a mock server; returns (process, port, event log path)."""
+    port_file = os.path.join(work, name + ".port")
+    mock_log = os.path.join(work, name + ".log")
+    mock = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "mockvdr.py"),
+                             os.path.join(media, "hd.ts"), os.path.join(media, "sd.ts"),
+                             "--port", "0", "--port-file", port_file, "--log", mock_log,
+                             "--quiet"], stderr=subprocess.DEVNULL)
+    for _ in range(100):
+        if os.path.exists(port_file) and open(port_file).read().strip():
+            break
+        time.sleep(0.05)
+    return mock, open(port_file).read().strip(), mock_log
+
+
+def check_escape(client, media, work, hotkeys):
+    """Escape quits the client; with --no-hotkeys it is sent to VDR instead."""
+    name = "esc" if hotkeys else "esc-nohotkeys"
+    mock, port, mock_log = start_mock(media, work, name)
+    extra = [] if hotkeys else ["--no-hotkeys"]
+    try:
+        t0 = time.time()
+        with open(os.path.join(work, name + "-client.log"), "w") as log:
+            rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
+                                  "-v", "--no-reconnect", "--exit-after", "12",
+                                  "--script-keys", "sleep:500,ESC"] + extra
+                                 + os.environ.get("VDRFE_ARGS", "").split(),
+                                 stdout=log, stderr=subprocess.STDOUT, timeout=60)
+        took = time.time() - t0
+    finally:
+        mock.terminate()
+        mock.wait()
+    events = [json.loads(l) for l in open(mock_log)]
+    keys = [e["line"] for e in events if e["ev"] == "recv" and e["line"].startswith("KEY ")]
+    if rc != 0:
+        fail("%s: client exit code %d" % (name, rc))
+    if hotkeys:
+        if took > 8:
+            fail("Escape did not close the client (ran %.1f s)" % took)
+        if keys:
+            fail("Escape was sent to the server: %s" % keys)
+    else:
+        if took < 11:
+            fail("Escape closed the client despite --no-hotkeys")
+        if keys != ["KEY XKeySym Escape"]:
+            fail("--no-hotkeys: Escape not sent to the server: %s" % keys)
+    print("%s: ok (%.1f s)" % (name, took))
 
 
 def main():
@@ -57,21 +107,12 @@ def main():
             f.write(stamp)
     osd_dir = os.path.join(work, "osd")
     os.makedirs(osd_dir)
-    port_file = os.path.join(work, "port")
-    mock_log = os.path.join(work, "mock.log")
     client_log = os.path.join(work, "client.log")
 
-    mock = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "mockvdr.py"),
-                             os.path.join(media, "hd.ts"), os.path.join(media, "sd.ts"),
-                             "--port", "0", "--port-file", port_file, "--log", mock_log,
-                             "--quiet"], stderr=subprocess.DEVNULL)
+    mock, port, mock_log = start_mock(media, work, "mock")
     try:
-        for _ in range(100):
-            if os.path.exists(port_file) and open(port_file).read().strip():
-                break
-            time.sleep(0.05)
-        port = open(port_file).read().strip()
-        keys = ("m,DOWN,ENTER,sleep:3000,PGUP,sleep:3000,a,sleep:2000,ESC,sleep:1500,"
+        # BackSpace for Back: Escape closes the client (as vdr-sxfe)
+        keys = ("m,DOWN,ENTER,sleep:3000,PGUP,sleep:3000,a,sleep:2000,BS,sleep:1500,"
                 "FORWARD,sleep:2500,PLAY,sleep:2500,REWIND,sleep:2500,PLAY,sleep:2000")
         with open(client_log, "w") as log:
             rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
@@ -99,7 +140,7 @@ def main():
     # --- keys
     got_keys = [l for l in lines if l.startswith("KEY ")]
     want = ["KEY XKeySym m", "KEY XKeySym Down", "KEY XKeySym Return", "KEY XKeySym Prior",
-            "KEY XKeySym a", "KEY XKeySym Escape", "KEY XKeySym XF86AudioForward",
+            "KEY XKeySym a", "KEY XKeySym BackSpace", "KEY XKeySym XF86AudioForward",
             "KEY XKeySym XF86AudioPlay", "KEY XKeySym XF86AudioRewind",
             "KEY XKeySym XF86AudioPlay"]
     if got_keys != want:
@@ -187,6 +228,10 @@ def main():
               "protocol error" in msg or "decode failed" in msg]
     if errors:
         fail("errors in client log: %s" % errors[:3])
+    # --- Escape
+    check_escape(client, media, work, hotkeys=True)
+    check_escape(client, media, work, hotkeys=False)
+
     print("PASS")
 
 

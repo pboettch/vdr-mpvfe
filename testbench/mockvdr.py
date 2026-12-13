@@ -433,6 +433,7 @@ class MockVdr:
         "XKeySym m": "Menu", "Menu": "Menu",
         "XKeySym Up": "Up", "Up": "Up", "XKeySym Down": "Down", "Down": "Down",
         "XKeySym Return": "Ok", "Ok": "Ok", "XKeySym Escape": "Back", "Back": "Back",
+        "XKeySym BackSpace": "Back",
         "XKeySym Prior": "Channel+", "Channel+": "Channel+",
         "XKeySym Next": "Channel-", "Channel-": "Channel-",
         "XKeySym p": "Pause", "Pause": "Pause", "Play/Pause": "Pause",
