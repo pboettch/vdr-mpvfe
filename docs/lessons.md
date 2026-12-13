@@ -57,9 +57,13 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   after its request, docs/protocol.md): in the mock with a 40 ms round trip, replay ran at
   35 % of real time without that and at 97 % with it. VDR 2.6.9 has no `EndPts` (it stops
   reading at the last mark and polls only once the buffer is empty), so the stall cannot be
-  reproduced that way on a 2.6 server. 2.6 polls on every turn at the end of a recording file
-  in normal play (`eof` is set when reading ends, the buffer still plays): the same pattern,
-  not measured yet. Other 2.8 changes: `FindIndex` ignores STC 0 outside still
+  reproduced that way on a 2.6 server. 2.6 polls on every turn for the last ~10 s of a
+  recording in normal play, but by then it has sent everything and only waits, so replay is
+  not slowed. Measured there (VDR 2.6.9, xineliboutput 2.3.0, 2026-12-13) with the client's
+  answers delayed 40 ms: 22-23 requests/s without pushing, 390-580/s with it, so the stock
+  plugin takes the pushed lines as answers. Simulate a slow link with a pipelined delay (a
+  thread that answers later); sleeping in the reading thread queues every later line behind
+  it and measures nothing useful. Other 2.8 changes: `FindIndex` ignores STC 0 outside still
   mode, and the end/start loop also asks `DeviceDrain()`. Sources: sources.debian.org has
   2.8.4 (git.tvdr.de needs JavaScript).
 - **The pictures VDR still has buffered then trickle out** (an H.264 HD recording,

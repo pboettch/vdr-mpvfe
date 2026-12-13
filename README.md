@@ -29,7 +29,9 @@ Works against VDR 2.6 / xineliboutput 2.3 (TCP transport):
 * slow links (VPN, DSL): VDR's position requests are answered ahead of
   time, so replay should not stall where VDR 2.8 asks once per frame
   (before the last cut mark with "Pause at last mark" or "Skip edited
-  parts"); tested against the mock's model of VDR 2.8, not a real 2.8
+  parts"); tested against the mock's model of VDR 2.8, not a real 2.8.
+  Against a real VDR 2.6.9 with answers delayed 40 ms, VDR got its
+  position ~500 times a second instead of 23
 * Linux (Wayland, X11) and Windows builds
 
 Not yet supported:
