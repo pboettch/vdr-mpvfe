@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// IPlayer implementation on top of libmpv: the TS stream is fed through a
+// custom stream protocol ("vdrfe://<generation>"), the VDR OSD is shown with
+// mpv's overlay-add, and keys are captured with an input section that sends
+// every key back to us as a script-binding message.
+#pragma once
+
+#include "options.h"
+#include "session.h"
+#include "stream_buffer.h"
+
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <vector>
+
+struct mpv_handle;
+
+namespace vdrfe {
+
+class MpvPlayer : public IPlayer {
+public:
+  explicit MpvPlayer(const Options &opts);
+  ~MpvPlayer() override;
+
+  bool init(std::string &error);
+
+  // OSD source (must be set before run()).
+  void set_session(Session *s) { session_ = s; }
+
+  // Called with the text after "KEY " (e.g. "XKeySym Up" or "Menu").
+  std::function<void(const std::string &)> on_key;
+  // Called about every 100 ms from the event loop thread.
+  std::function<void()> on_tick;
+  std::function<void(int level, const std::string &)> on_log;
+
+  // Run the event loop until the window is closed or quit() is called.
+  void run();
+  void quit();
+
+  // Show a status text in the window (mpv OSD).
+  void show_message(const std::string &text, int duration_ms = 3000);
+
+  // --- IPlayer
+  uint64_t restart_stream(const std::vector<uint8_t> &prefix) override;
+  bool     write(uint64_t gen, const uint8_t *data, size_t len) override;
+  void     set_playback(double speed, bool trick, bool backwards) override;
+  void     set_still(bool still) override;
+  void     set_live(bool live) override;
+  void     set_volume(int percent) override;
+  void     set_audio_delay_ms(int ms) override;
+  void     set_deinterlace(bool on) override;
+  void     set_no_video(bool novideo) override;
+  void     set_audio_pid(int pid) override;
+  int64_t  stc() override;
+  int      drain(int timeout_ms) override;
+  void     osd_changed() override;
+
+  // stream_cb glue (public for the C callbacks)
+  StreamBuffer &buffer() { return buffer_; }
+
+private:
+  void log(int level, const std::string &m) const { if (on_log) on_log(level, m); }
+  void setup_input();
+  void handle_key(const std::string &state, const std::string &key);
+  void render_osd();
+  void apply_audio_pid();
+  void apply_mute();
+  void live_sync_tick();
+  void run_script_keys();
+  void set_flag(const char *name, bool v);
+  void set_double(const char *name, double v);
+
+  Options opts_;
+  mpv_handle *mpv_ = nullptr;
+  Session *session_ = nullptr;
+  StreamBuffer buffer_;
+
+  std::atomic<bool> quit_{false};
+  std::atomic<bool> osd_dirty_{true};
+  std::atomic<int>  pending_apid_{-1};
+  std::atomic<bool> apid_dirty_{false};
+
+  std::mutex state_mutex_;
+  double speed_ = 1.0;
+  bool   trick_ = false;
+  bool   live_  = false;
+  bool   volume_mute_ = false;
+  double sync_speed_ = 1.0;  // live drift compensation
+
+  // OSD overlay buffers (double buffered, mpv reads them asynchronously)
+  std::vector<uint8_t> osd_buf_[2];
+  int  osd_buf_idx_ = 0;
+  bool osd_visible_ = false;
+  bool overlay_scaling_ = true;  // overlay-add supports dw/dh
+  int  osd_dump_count_ = 0;
+  bool screenshot_done_ = false;
+
+  // byte rate estimate for live sync
+  std::chrono::steady_clock::time_point rate_t0_;
+  uint64_t rate_bytes_ = 0;
+  std::atomic<uint64_t> bytes_in_{0};
+  double byte_rate_ = 0;
+  std::chrono::steady_clock::time_point last_sync_;
+};
+
+} // namespace vdrfe

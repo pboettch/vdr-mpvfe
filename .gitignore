@@ -1,0 +1,6 @@
+build*/
+testbench/media/
+__pycache__/
+*.pyc
+.vscode/
+.idea/

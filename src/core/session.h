@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Protocol logic of a xineliboutput remote frontend, independent of the
+// network I/O and of the media player. The network layer feeds control
+// lines, OSD commands and data frames; the session drives an IPlayer and
+// sends replies through a callback.
+#pragma once
+
+#include "osd_compositor.h"
+#include "stream_parsers.h"
+#include "ts_psi.h"
+
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
+
+namespace vdrfe {
+
+// What the session needs from the media player. All methods may be called
+// from the control thread or the data thread.
+class IPlayer {
+public:
+  virtual ~IPlayer() = default;
+
+  // Drop everything buffered and start a new demuxer session. `prefix`
+  // (PAT/PMT) is delivered before any further data. Returns the new
+  // stream generation.
+  virtual uint64_t restart_stream(const std::vector<uint8_t> &prefix) = 0;
+
+  // Queue stream data for generation `gen` (data for an older generation
+  // is dropped). May block for flow control; returns false if the player
+  // is shutting down.
+  virtual bool write(uint64_t gen, const uint8_t *data, size_t len) = 0;
+
+  // Playback speed control. speed: 0 = paused, 1 = normal, 0.5 = slow,
+  // 4 = fast. `trick` is set for I-frame-only / no-audio trick modes.
+  virtual void set_playback(double speed, bool trick, bool backwards) = 0;
+  virtual void set_still(bool still) = 0;
+  virtual void set_live(bool live) = 0;
+  virtual void set_volume(int percent) = 0;
+  virtual void set_audio_delay_ms(int ms) = 0;
+  virtual void set_deinterlace(bool on) = 0;
+  virtual void set_no_video(bool novideo) = 0;
+  virtual void set_audio_pid(int pid) = 0;
+
+  // Current presentation time in 90 kHz units, or -1 if unknown.
+  virtual int64_t stc() = 0;
+
+  // Wait until queued data has been played. Returns the number of
+  // "buffers" still pending (0 = drained).
+  virtual int drain(int timeout_ms) = 0;
+
+  // The OSD changed; the player should render compositor state.
+  virtual void osd_changed() = 0;
+};
+
+class Session {
+public:
+  using SendFn = std::function<void(const std::string &line)>;  // without CRLF
+  using LogFn  = std::function<void(int level, const std::string &msg)>;
+
+  Session(IPlayer &player, SendFn send, LogFn log = nullptr);
+
+  // From the control connection (after the greeting).
+  void handle_line(const std::string &line);
+  void handle_osd(OsdCommand &&cmd);
+  // From the data connection.
+  void handle_frame(DataFrame &&frame);
+
+  // Called after (re)connect, before CONFIG is sent.
+  void reset();
+
+  // Thread-safe snapshot access for the renderer.
+  template <class F> void with_osd(F &&f)
+  {
+    std::lock_guard<std::mutex> lk(osd_mutex_);
+    f(osd_);
+  }
+
+  bool config_done() const { return config_done_; }
+  bool live() const { return live_; }
+  std::string server_version() const { return server_version_; }
+
+  struct Stats {
+    uint64_t frames = 0, bytes = 0, dropped = 0, discards = 0, osd_cmds = 0;
+  };
+  Stats stats() const
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return stats_;
+  }
+
+private:
+  void log(int level, const std::string &m) const;
+  void discard(uint64_t index);
+  void apply_trick_speed(int speed, bool backwards);
+
+  IPlayer &player_;
+  SendFn   send_;
+  LogFn    log_;
+
+  mutable std::mutex mutex_;     // stream position state
+  uint64_t discard_index_ = 0;
+  uint64_t curpos_        = 0;
+  uint64_t gen_           = 0;
+  bool     stream_started_ = false;
+  bool     ts_mode_       = false;
+  bool     need_psi_      = false;  // insert cached PAT/PMT before next data
+  TsPsiCache psi_;
+  int      audio_pid_     = -1;
+  Stats    stats_;
+
+  std::mutex    osd_mutex_;
+  OsdCompositor osd_;
+
+  int  token_       = 0;
+  bool live_        = false;
+  bool paused_      = false;
+  bool config_done_ = false;
+  int  trick_speed_ = 1;
+  std::string server_version_;
+};
+
+} // namespace vdrfe

@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "session.h"
+
+#include <chrono>
+#include <cinttypes>
+#include <cstdio>
+#include <cstring>
+#include <sstream>
+#include <thread>
+
+namespace vdrfe {
+
+namespace {
+
+bool starts_with(const std::string &s, const char *prefix)
+{
+  return s.compare(0, std::strlen(prefix), prefix) == 0;
+}
+
+std::string arg_of(const std::string &s, const char *cmd)
+{
+  size_t n = std::strlen(cmd);
+  return s.size() > n ? s.substr(n) : std::string();
+}
+
+} // namespace
+
+Session::Session(IPlayer &player, SendFn send, LogFn log)
+    : player_(player), send_(std::move(send)), log_(std::move(log))
+{
+}
+
+void Session::log(int level, const std::string &m) const
+{
+  if (log_)
+    log_(level, m);
+}
+
+void Session::reset()
+{
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    discard_index_  = 0;
+    curpos_         = 0;
+    stream_started_ = false;
+    ts_mode_        = false;
+    need_psi_       = false;
+    audio_pid_      = -1;
+    psi_.clear();
+    gen_ = player_.restart_stream({});
+  }
+  {
+    std::lock_guard<std::mutex> lk(osd_mutex_);
+    osd_.clear();
+  }
+  player_.osd_changed();
+  config_done_ = false;
+  live_        = false;
+  paused_      = false;
+  trick_speed_ = 1;
+}
+
+void Session::discard(uint64_t index)
+{
+  std::lock_guard<std::mutex> lk(mutex_);
+  if (index <= discard_index_) {
+    if (index != discard_index_)
+      log(2, "ignoring delayed DISCARD " + std::to_string(index));
+    return;
+  }
+  discard_index_ = index;
+  stats_.discards++;
+  gen_      = player_.restart_stream({});
+  need_psi_ = ts_mode_;
+}
+
+void Session::apply_trick_speed(int speed, bool backwards)
+{
+  // xineliboutput semantics:  0 = pause, +-1 = normal,
+  // n > 1 = slow (each frame shown n times), n < -1 = fast (every n'th frame)
+  trick_speed_ = speed;
+  paused_      = (speed == 0);
+  double s;
+  bool trick = backwards;
+  if (speed == 0)
+    s = 0;
+  else if (speed == 1 || speed == -1)
+    s = 1;
+  else if (speed > 1)
+    s = 1.0 / speed;
+  else {
+    s     = -speed;
+    trick = true;
+  }
+  player_.set_playback(s, trick, backwards);
+}
+
+void Session::handle_line(const std::string &line)
+{
+  log(3, "<- " + line);
+  int i1 = 0, i2 = 0, i3 = 0;
+  int64_t l1 = 0;
+  uint64_t u1 = 0;
+
+  if (starts_with(line, "DISCARD ")) {
+    if (std::sscanf(line.c_str() + 8, "%" SCNu64 " %d", &u1, &i1) >= 1)
+      discard(u1);
+
+  } else if (starts_with(line, "STREAMPOS ")) {
+    if (std::sscanf(line.c_str() + 10, "%" SCNu64, &u1) == 1) {
+      std::lock_guard<std::mutex> lk(mutex_);
+      curpos_        = u1;
+      discard_index_ = u1;
+      gen_      = player_.restart_stream({});
+      need_psi_ = ts_mode_;
+    }
+
+  } else if (starts_with(line, "TOKEN ")) {
+    std::sscanf(line.c_str() + 6, "%d", &token_);
+
+  } else if (starts_with(line, "SYNC")) {
+    send_("RESULT " + std::to_string(token_) + " 1");
+
+  } else if (starts_with(line, "GETSTC")) {
+    send_("STC " + std::to_string(player_.stc()));
+
+  } else if (starts_with(line, "FLUSH ")) {
+    int timeout = 0, frame = 0;
+    uint64_t offset = 0;
+    std::sscanf(line.c_str() + 6, "%d %" SCNu64 " %d", &timeout, &offset, &frame);
+    // wait until all data up to `offset` has been received
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
+    for (;;) {
+      {
+        std::lock_guard<std::mutex> lk(mutex_);
+        if (curpos_ >= offset)
+          break;
+      }
+      if (std::chrono::steady_clock::now() >= deadline)
+        break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - std::chrono::steady_clock::now()).count();
+    int r = player_.drain(int(std::max<int64_t>(5, left)));
+    send_("RESULT " + std::to_string(token_) + " " + std::to_string(r));
+
+  } else if (starts_with(line, "TRICKSPEED ")) {
+    if (std::sscanf(line.c_str() + 11, "%d", &i1) == 1)
+      apply_trick_speed(i1, line.find("Back") != std::string::npos);
+
+  } else if (starts_with(line, "STILL ")) {
+    if (std::sscanf(line.c_str() + 6, "%d", &i1) == 1)
+      player_.set_still(i1 != 0);
+
+  } else if (starts_with(line, "LIVE ")) {
+    if (std::sscanf(line.c_str() + 5, "%d", &i1) == 1) {
+      live_ = i1 != 0;
+      player_.set_live(live_);
+    }
+
+  } else if (starts_with(line, "NOVIDEO ")) {
+    if (std::sscanf(line.c_str() + 8, "%d", &i1) == 1)
+      player_.set_no_video(i1 != 0);
+
+  } else if (starts_with(line, "VOLUME ")) {
+    if (std::sscanf(line.c_str() + 7, "%d", &i1) == 1)
+      player_.set_volume(i1);
+
+  } else if (starts_with(line, "AUDIODELAY ")) {
+    // xineliboutput: value in ms
+    if (std::sscanf(line.c_str() + 11, "%d", &i1) == 1)
+      player_.set_audio_delay_ms(i1);
+
+  } else if (starts_with(line, "DEINTERLACE ")) {
+    std::string m = arg_of(line, "DEINTERLACE ");
+    player_.set_deinterlace(!(m.empty() || m == "none"));
+
+  } else if (starts_with(line, "BLANK")) {
+    // sent in-band right after DISCARD when the picture should go black
+    std::lock_guard<std::mutex> lk(mutex_);
+    gen_      = player_.restart_stream({});
+    need_psi_ = ts_mode_;
+
+  } else if (starts_with(line, "CONFIG END")) {
+    config_done_ = true;
+
+  } else if (starts_with(line, "VERSION ")) {
+    server_version_ = arg_of(line, "VERSION ");
+
+  } else if (starts_with(line, "GRAB ")) {
+    send_("GRAB " + std::to_string(token_) + " 0");
+
+  } else if (starts_with(line, "PLAYFILE") || starts_with(line, "GETLENGTH") ||
+             starts_with(line, "GETPOS") || starts_with(line, "GETAUTOPLAYSIZE")) {
+    // media player (files streamed from the server) is not supported yet
+    if (starts_with(line, "PLAYFILE "))
+      log(1, "media player not supported: " + line);
+    send_("RESULT " + std::to_string(token_) + " -1");
+
+  } else if (starts_with(line, "POLL")) {
+    send_("POLL 100");
+
+  } else {
+    // Settings meant for xine (post plugins, equalizer, overscan, SCR
+    // tuning, ...) and informational messages.
+    static const char *ignored[] = {
+      "AUDIOCOMPRESSION", "AUDIOSURROUND", "SPEAKERS", "EQUALIZER", "POST ",
+      "OVERSCAN", "VIDEO_PROPERTIES", "SCR ", "HDMODE", "CLEAR", "MASTER",
+      "AUDIOSTREAM", "SPUSTREAM", "SUBSTREAM", "EVENT ", "EXTSUBSIZE", "SUBTITLES",
+      "VO_ASPECT", "SEEK ",
+    };
+    for (auto *ig : ignored)
+      if (starts_with(line, ig))
+        return;
+    log(1, "unknown control message: " + line);
+  }
+  (void)i2;
+  (void)i3;
+  (void)l1;
+}
+
+void Session::handle_osd(OsdCommand &&cmd)
+{
+  bool changed;
+  std::string err;
+  {
+    std::lock_guard<std::mutex> lk(osd_mutex_);
+    changed = osd_.apply(cmd, &err);
+  }
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    stats_.osd_cmds++;
+  }
+  if (!err.empty())
+    log(1, err);
+  if (changed)
+    player_.osd_changed();
+}
+
+void Session::handle_frame(DataFrame &&f)
+{
+  if (f.stream == kSidControl) {
+    // in-band control message: "CMD\r\n\0"
+    std::string s(f.payload.begin(), f.payload.end());
+    size_t e = s.find_first_of("\r\n");
+    if (e != std::string::npos)
+      s.resize(e);
+    while (!s.empty() && s.back() == '\0')
+      s.pop_back();
+    if (!s.empty())
+      handle_line(s);
+    return;
+  }
+  if (f.stream != kSidVdr)
+    return;  // PIP / padding not supported
+
+  uint64_t gen;
+  std::vector<uint8_t> psi;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    stats_.frames++;
+    if (f.pos < discard_index_) {
+      stats_.dropped++;
+      return;
+    }
+    curpos_ = f.pos + f.payload.size();
+    stats_.bytes += f.payload.size();
+    if (!stream_started_ && !f.payload.empty()) {
+      stream_started_ = true;
+      ts_mode_ = classify_payload(f.payload.data(), f.payload.size()) ==
+                 PayloadKind::TransportStream;
+      log(2, ts_mode_ ? "stream format: MPEG-TS" : "stream format: MPEG-PES");
+    }
+    if (ts_mode_ && need_psi_ && !f.payload.empty()) {
+      // After a flush the demuxer starts from scratch. If the new data
+      // does not begin with a PAT (channel switch: the server sends the
+      // new PAT/PMT first), repeat the last known PAT/PMT (seek or trick
+      // mode change within the same stream).
+      need_psi_ = false;
+      bool starts_with_pat = f.payload.size() >= 3 && f.payload[0] == 0x47 &&
+                             (f.payload[1] & 0x1f) == 0 && f.payload[2] == 0;
+      if (!starts_with_pat)
+        psi = psi_.psi();
+    }
+    if (ts_mode_) {
+      psi_.feed(f.payload.data(), f.payload.size());
+      int apid = psi_.active_audio_pid();
+      if (apid != audio_pid_) {
+        audio_pid_ = apid;
+        player_.set_audio_pid(apid);
+      }
+    }
+    gen = gen_;
+  }
+  if (!psi.empty())
+    player_.write(gen, psi.data(), psi.size());
+  player_.write(gen, f.payload.data(), f.payload.size());
+}
+
+} // namespace vdrfe

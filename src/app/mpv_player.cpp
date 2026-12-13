@@ -1,0 +1,604 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "mpv_player.h"
+
+#include <mpv/client.h>
+#include <mpv/stream_cb.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <sstream>
+#include <thread>
+
+namespace vdrfe {
+
+namespace {
+
+struct StreamCookie {
+  MpvPlayer *player;
+  uint64_t   gen;
+};
+
+int64_t stream_read(void *cookie, char *buf, uint64_t nbytes)
+{
+  auto *c = static_cast<StreamCookie *>(cookie);
+  return c->player->buffer().read(c->gen, reinterpret_cast<uint8_t *>(buf), size_t(nbytes));
+}
+
+void stream_close(void *cookie) { delete static_cast<StreamCookie *>(cookie); }
+
+void stream_cancel(void *cookie)
+{
+  auto *c = static_cast<StreamCookie *>(cookie);
+  c->player->buffer().cancel(c->gen);
+}
+
+int stream_open(void *user_data, char *uri, mpv_stream_cb_info *info)
+{
+  auto *player = static_cast<MpvPlayer *>(user_data);
+  const char *p = std::strstr(uri, "://");
+  uint64_t gen = p ? std::strtoull(p + 3, nullptr, 10) : 0;
+  info->cookie    = new StreamCookie{player, gen};
+  info->read_fn   = stream_read;
+  info->seek_fn   = nullptr;
+  info->size_fn   = nullptr;
+  info->close_fn  = stream_close;
+  info->cancel_fn = stream_cancel;
+  return 0;
+}
+
+int log_level_of(const char *prefix, const char *mpv_level)
+{
+  // Decoder complaints are normal when joining a stream mid-GOP or after
+  // a channel switch; show them only in debug output.
+  if (!std::strncmp(prefix, "ffmpeg", 6) || !std::strcmp(prefix, "lavf"))
+    return std::strcmp(mpv_level, "fatal") ? 2 : 0;
+  if (!std::strcmp(mpv_level, "fatal") || !std::strcmp(mpv_level, "error"))
+    return 0;
+  if (!std::strcmp(mpv_level, "warn") || !std::strcmp(mpv_level, "info"))
+    return 1;
+  if (!std::strcmp(mpv_level, "v"))
+    return 2;
+  return 3;
+}
+
+} // namespace
+
+MpvPlayer::MpvPlayer(const Options &opts) : opts_(opts) {}
+
+MpvPlayer::~MpvPlayer()
+{
+  buffer_.close();
+  if (mpv_)
+    mpv_terminate_destroy(mpv_);
+}
+
+bool MpvPlayer::init(std::string &error)
+{
+  mpv_ = mpv_create();
+  if (!mpv_) {
+    error = "mpv_create() failed";
+    return false;
+  }
+  auto opt = [&](const char *k, const std::string &v) {
+    int r = mpv_set_option_string(mpv_, k, v.c_str());
+    if (r < 0)
+      log(1, std::string("mpv option ") + k + "=" + v + ": " + mpv_error_string(r));
+  };
+
+  opt("config", opts_.use_mpv_config ? "yes" : "no");
+  opt("terminal", "no");
+  opt("idle", "yes");
+  opt("force-window", "yes");
+  opt("keep-open", "always");
+  opt("input-default-bindings", "no");
+  opt("input-vo-keyboard", "yes");
+  opt("input-cursor", "yes");
+  opt("osc", "no");
+  opt("osd-bar", "no");
+  opt("osd-on-seek", "no");
+  opt("cursor-autohide", "1000");
+  opt("title", opts_.title);
+  opt("audio-client-name", "vdr-mpvfe");
+  opt("rebase-start-time", "no");
+  opt("hwdec", opts_.hwdec);
+  // Fast startup: take stream info from the PMT instead of probing the
+  // stream (VDR lists all audio tracks but sends only the selected one,
+  // so probing would wait for data that never arrives).
+  opt("demuxer-lavf-probe-info", "nostreams");
+  opt("demuxer-lavf-probesize", "524288");
+  opt("demuxer-lavf-analyzeduration", "0.5");
+  opt("demuxer-max-back-bytes", "0");
+  opt("cache", "no");
+  opt("stop-screensaver", "yes");
+  opt("deinterlace", "auto");
+  opt("sid", "no");  // VDR renders DVB subtitles itself, via the OSD
+  if (opts_.fullscreen)
+    opt("fullscreen", "yes");
+  if (!opts_.geometry.empty())
+    opt("geometry", opts_.geometry);
+  else
+    opt("autofit", "1280x720");
+  if (!opts_.vo.empty())
+    opt("vo", opts_.vo);
+  if (!opts_.ao.empty())
+    opt("ao", opts_.ao);
+  for (const auto &kv : opts_.mpv_options)
+    opt(kv.first.c_str(), kv.second);
+
+  mpv_request_log_messages(mpv_, opts_.verbose >= 2 ? "v" : "warn");
+
+  int r = mpv_initialize(mpv_);
+  if (r < 0) {
+    error = std::string("mpv_initialize() failed: ") + mpv_error_string(r);
+    return false;
+  }
+  r = mpv_stream_cb_add_ro(mpv_, "vdrfe", this, stream_open);
+  if (r < 0) {
+    error = std::string("cannot register stream protocol: ") + mpv_error_string(r);
+    return false;
+  }
+  mpv_observe_property(mpv_, 1, "osd-width", MPV_FORMAT_INT64);
+  mpv_observe_property(mpv_, 2, "osd-height", MPV_FORMAT_INT64);
+  mpv_observe_property(mpv_, 3, "track-list/count", MPV_FORMAT_INT64);
+  setup_input();
+  return true;
+}
+
+void MpvPlayer::setup_input()
+{
+  std::string me = mpv_client_name(mpv_);
+  std::ostringstream sec;
+  std::vector<std::string> local;
+  if (opts_.hotkeys) {
+    sec << "F11 cycle fullscreen\n";
+    sec << "MBTN_LEFT_DBL cycle fullscreen\n";
+    sec << "Ctrl+q quit\n";
+    local = {"F11", "Ctrl+q"};
+  }
+  sec << "CLOSE_WIN quit\n";
+  for (const auto &k : mpv_bindable_keys()) {
+    if (std::find(local.begin(), local.end(), k) != local.end())
+      continue;
+    sec << k << " script-binding " << me << "/vdrkey\n";
+  }
+  std::string contents = sec.str();
+  const char *def[] = {"define-section", "vdrfe", contents.c_str(), "force", nullptr};
+  int r = mpv_command(mpv_, def);
+  if (r < 0)
+    log(0, std::string("define-section failed: ") + mpv_error_string(r));
+  const char *en[] = {"enable-section", "vdrfe", nullptr};
+  mpv_command(mpv_, en);
+}
+
+void MpvPlayer::handle_key(const std::string &state, const std::string &key)
+{
+  // states: d = down, u = up, r = repeat, p = press (down+up)
+  if (state.empty() || state[0] == 'u')
+    return;
+  std::optional<std::string> mapped;
+  if (opts_.keymode == KeyMode::XKeySym) {
+    if (auto ks = mpv_to_xkeysym(key))
+      mapped = "XKeySym " + *ks;
+  } else {
+    mapped = mpv_to_vdr_key(key);
+  }
+  if (!mapped) {
+    log(2, "unmapped key " + key);
+    return;
+  }
+  log(2, "key " + key + " -> " + *mapped);
+  if (on_key)
+    on_key(*mapped);
+}
+
+void MpvPlayer::show_message(const std::string &text, int duration_ms)
+{
+  if (!mpv_)
+    return;
+  std::string d = std::to_string(duration_ms);
+  const char *cmd[] = {"show-text", text.c_str(), d.c_str(), nullptr};
+  mpv_command_async(mpv_, 0, cmd);
+}
+
+void MpvPlayer::quit()
+{
+  quit_ = true;
+  if (mpv_)
+    mpv_wakeup(mpv_);
+}
+
+void MpvPlayer::run()
+{
+  auto start = std::chrono::steady_clock::now();
+  auto next_tick = start;
+  std::thread keys_thread;
+  if (!opts_.script_keys.empty())
+    keys_thread = std::thread([this] { run_script_keys(); });
+
+  while (!quit_) {
+    mpv_event *ev = mpv_wait_event(mpv_, 0.05);
+    switch (ev->event_id) {
+    case MPV_EVENT_SHUTDOWN:
+      quit_ = true;
+      break;
+    case MPV_EVENT_LOG_MESSAGE: {
+      auto *m = static_cast<mpv_event_log_message *>(ev->data);
+      std::string t = std::string("mpv[") + m->prefix + "] " + m->text;
+      while (!t.empty() && t.back() == '\n')
+        t.pop_back();
+      log(log_level_of(m->prefix, m->level), t);
+      break;
+    }
+    case MPV_EVENT_CLIENT_MESSAGE: {
+      auto *m = static_cast<mpv_event_client_message *>(ev->data);
+      if (m->num_args >= 4 && !std::strcmp(m->args[0], "key-binding") &&
+          !std::strcmp(m->args[1], "vdrkey"))
+        handle_key(m->args[2], m->args[3]);
+      break;
+    }
+    case MPV_EVENT_PROPERTY_CHANGE: {
+      auto *p = static_cast<mpv_event_property *>(ev->data);
+      if (!std::strcmp(p->name, "track-list/count"))
+        apid_dirty_ = true;
+      else
+        osd_dirty_ = true;
+      break;
+    }
+    case MPV_EVENT_END_FILE: {
+      auto *e = static_cast<mpv_event_end_file *>(ev->data);
+      if (e->reason == MPV_END_FILE_REASON_ERROR)
+        log(2, std::string("stream ended: ") + mpv_error_string(e->error));
+      break;
+    }
+    case MPV_EVENT_FILE_LOADED:
+      apid_dirty_ = true;
+      break;
+    default:
+      break;
+    }
+    if (osd_dirty_.exchange(false))
+      render_osd();
+    if (apid_dirty_.exchange(false))
+      apply_audio_pid();
+
+    auto now = std::chrono::steady_clock::now();
+    if (now >= next_tick) {
+      next_tick = now + std::chrono::milliseconds(100);
+      live_sync_tick();
+      if (on_tick)
+        on_tick();
+    }
+    if (!opts_.screenshot.empty() && !screenshot_done_ &&
+        std::chrono::duration<double>(now - start).count() > opts_.screenshot_at) {
+      screenshot_done_ = true;
+      const char *cmd[] = {"screenshot-to-file", opts_.screenshot.c_str(), "window", nullptr};
+      int r = mpv_command(mpv_, cmd);
+      log(r < 0 ? 0 : 1, "screenshot " + opts_.screenshot + ": " + mpv_error_string(r));
+    }
+    if (opts_.exit_after > 0 &&
+        std::chrono::duration<double>(now - start).count() > opts_.exit_after)
+      quit_ = true;
+  }
+  if (keys_thread.joinable())
+    keys_thread.join();
+}
+
+void MpvPlayer::run_script_keys()
+{
+  // test aid: wait for the connection to settle, then press the keys
+  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  std::stringstream ss(opts_.script_keys);
+  std::string k;
+  while (!quit_ && std::getline(ss, k, ',')) {
+    if (k.rfind("sleep:", 0) == 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(k.c_str() + 6)));
+      continue;
+    }
+    const char *cmd[] = {"keypress", k.c_str(), nullptr};
+    mpv_command(mpv_, cmd);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  }
+}
+
+// ------------------------------------------------------------------ IPlayer
+
+uint64_t MpvPlayer::restart_stream(const std::vector<uint8_t> &prefix)
+{
+  uint64_t gen = buffer_.restart(prefix);
+  std::string url = "vdrfe://" + std::to_string(gen);
+  const char *cmd[] = {"loadfile", url.c_str(), "replace", nullptr};
+  if (mpv_)
+    mpv_command_async(mpv_, 0, cmd);
+  log(2, "stream restart (generation " + std::to_string(gen) + ")");
+  return gen;
+}
+
+bool MpvPlayer::write(uint64_t gen, const uint8_t *data, size_t len)
+{
+  bytes_in_ += len;
+  return buffer_.write(gen, data, len);
+}
+
+void MpvPlayer::set_flag(const char *name, bool v)
+{
+  int f = v;
+  mpv_set_property_async(mpv_, 0, name, MPV_FORMAT_FLAG, &f);
+}
+
+void MpvPlayer::set_double(const char *name, double v)
+{
+  mpv_set_property_async(mpv_, 0, name, MPV_FORMAT_DOUBLE, &v);
+}
+
+void MpvPlayer::apply_mute()
+{
+  // caller holds state_mutex_
+  set_flag("mute", volume_mute_ || trick_ || speed_ != 1.0);
+}
+
+void MpvPlayer::set_playback(double speed, bool trick, bool backwards)
+{
+  std::lock_guard<std::mutex> lk(state_mutex_);
+  speed_ = speed;
+  trick_ = trick;
+  if (speed <= 0) {
+    set_flag("pause", true);
+  } else {
+    set_flag("pause", false);
+    sync_speed_ = 1.0;
+    set_double("speed", speed);
+  }
+  apply_mute();
+  log(2, "playback speed " + std::to_string(speed) + (trick ? " (trick)" : "") +
+             (backwards ? " backwards" : ""));
+}
+
+void MpvPlayer::set_still(bool still)
+{
+  if (still)
+    buffer_.set_eof(buffer_.generation());
+}
+
+void MpvPlayer::set_live(bool live)
+{
+  std::lock_guard<std::mutex> lk(state_mutex_);
+  live_ = live;
+  sync_speed_ = 1.0;
+}
+
+void MpvPlayer::set_volume(int percent)
+{
+  std::lock_guard<std::mutex> lk(state_mutex_);
+  volume_mute_ = percent <= 0;
+  set_double("volume", std::clamp(percent, 0, 100));
+  apply_mute();
+}
+
+void MpvPlayer::set_audio_delay_ms(int ms) { set_double("audio-delay", ms / 1000.0); }
+
+void MpvPlayer::set_deinterlace(bool on)
+{
+  const char *v = on ? "auto" : "no";
+  if (mpv_set_property_string(mpv_, "deinterlace", v) < 0 && on)
+    mpv_set_property_string(mpv_, "deinterlace", "yes");
+}
+
+void MpvPlayer::set_no_video(bool) {}
+
+void MpvPlayer::set_audio_pid(int pid)
+{
+  pending_apid_ = pid;
+  apid_dirty_   = true;
+  if (mpv_)
+    mpv_wakeup(mpv_);
+}
+
+void MpvPlayer::apply_audio_pid()
+{
+  int pid = pending_apid_;
+  if (pid < 0)
+    return;
+  mpv_node list;
+  if (mpv_get_property(mpv_, "track-list", MPV_FORMAT_NODE, &list) < 0)
+    return;
+  int64_t id = -1, cur_selected = -1;
+  if (list.format == MPV_FORMAT_NODE_ARRAY) {
+    for (int i = 0; i < list.u.list->num; i++) {
+      mpv_node &t = list.u.list->values[i];
+      if (t.format != MPV_FORMAT_NODE_MAP)
+        continue;
+      std::string type;
+      int64_t tid = -1, src = -1;
+      bool selected = false;
+      for (int k = 0; k < t.u.list->num; k++) {
+        const char *key = t.u.list->keys[k];
+        mpv_node &v = t.u.list->values[k];
+        if (!std::strcmp(key, "type") && v.format == MPV_FORMAT_STRING)
+          type = v.u.string;
+        else if (!std::strcmp(key, "id") && v.format == MPV_FORMAT_INT64)
+          tid = v.u.int64;
+        else if (!std::strcmp(key, "src-id") && v.format == MPV_FORMAT_INT64)
+          src = v.u.int64;
+        else if (!std::strcmp(key, "selected") && v.format == MPV_FORMAT_FLAG)
+          selected = v.u.flag;
+      }
+      if (type == "audio") {
+        if (src == pid)
+          id = tid;
+        if (selected)
+          cur_selected = tid;
+      }
+    }
+  }
+  mpv_free_node_contents(&list);
+  if (id >= 0 && id != cur_selected) {
+    log(2, "selecting audio track " + std::to_string(id) + " (pid " + std::to_string(pid) + ")");
+    mpv_set_property_async(mpv_, 0, "aid", MPV_FORMAT_INT64, &id);
+  }
+}
+
+int64_t MpvPlayer::stc()
+{
+  double t = 0;
+  if (!mpv_ || mpv_get_property(mpv_, "time-pos", MPV_FORMAT_DOUBLE, &t) < 0)
+    return -1;
+  return int64_t(std::llround(t * 90000.0)) & ((int64_t(1) << 33) - 1);
+}
+
+int MpvPlayer::drain(int timeout_ms)
+{
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  for (;;) {
+    double cache = 0;
+    int paused = 0, idle = 0;
+    mpv_get_property(mpv_, "demuxer-cache-duration", MPV_FORMAT_DOUBLE, &cache);
+    mpv_get_property(mpv_, "pause", MPV_FORMAT_FLAG, &paused);
+    mpv_get_property(mpv_, "idle-active", MPV_FORMAT_FLAG, &idle);
+    bool drained = buffer_.size() == 0 && (cache < 0.1 || paused || idle);
+    if (drained)
+      return 0;
+    if (std::chrono::steady_clock::now() >= deadline)
+      return 1;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+}
+
+void MpvPlayer::osd_changed()
+{
+  osd_dirty_ = true;
+  if (mpv_)
+    mpv_wakeup(mpv_);
+}
+
+void MpvPlayer::live_sync_tick()
+{
+  auto now = std::chrono::steady_clock::now();
+  if (rate_t0_.time_since_epoch().count() == 0)
+    rate_t0_ = now;
+  double dt = std::chrono::duration<double>(now - rate_t0_).count();
+  if (dt >= 2.0) {
+    uint64_t b = bytes_in_.load();
+    double r = (b - rate_bytes_) / dt;
+    byte_rate_ = byte_rate_ > 0 ? 0.7 * byte_rate_ + 0.3 * r : r;
+    rate_bytes_ = b;
+    rate_t0_ = now;
+  }
+  if (std::chrono::duration<double>(now - last_sync_).count() < 1.0)
+    return;
+  last_sync_ = now;
+
+  std::lock_guard<std::mutex> lk(state_mutex_);
+  if (!live_ || speed_ != 1.0 || trick_ || byte_rate_ < 10000) {
+    if (sync_speed_ != 1.0 && speed_ > 0) {
+      sync_speed_ = 1.0;
+      set_double("speed", speed_);
+    }
+    return;
+  }
+  // Seconds of stream waiting in our buffer in front of mpv's demuxer.
+  // In live mode the server sends in real time, so a growing buffer means
+  // our clock (sound card) runs slower than the broadcaster's.
+  double backlog = buffer_.size() / byte_rate_;
+  double target = sync_speed_;
+  if (backlog > 2.0)
+    target = 1.02;
+  else if (backlog > 1.0)
+    target = 1.005;
+  else if (backlog < 0.4 && sync_speed_ > 1.0)
+    target = 1.0;
+  if (target != sync_speed_) {
+    sync_speed_ = target;
+    set_double("speed", sync_speed_);
+    log(2, "live sync: backlog " + std::to_string(backlog) + " s, speed " +
+               std::to_string(sync_speed_));
+  }
+}
+
+void MpvPlayer::render_osd()
+{
+  if (!session_)
+    return;
+  int64_t ow = 0, oh = 0;
+  mpv_get_property(mpv_, "osd-width", MPV_FORMAT_INT64, &ow);
+  mpv_get_property(mpv_, "osd-height", MPV_FORMAT_INT64, &oh);
+
+  int cw = 0, ch = 0, bx = 0, by = 0, bw = 0, bh = 0;
+  bool has = false;
+  ArgbImage canvas;
+  session_->with_osd([&](OsdCompositor &c) {
+    cw  = c.width();
+    ch  = c.height();
+    has = c.bounds(bx, by, bw, bh);
+    if (has)
+      canvas = c.compose();
+  });
+
+  if (!opts_.osd_dump.empty() && has) {
+    // test aid: write the composed OSD (over black) as binary PPM
+    char name[64];
+    std::snprintf(name, sizeof(name), "/osd-%04d.ppm", osd_dump_count_++);
+    if (FILE *f = std::fopen((opts_.osd_dump + name).c_str(), "wb")) {
+      std::fprintf(f, "P6\n%d %d\n255\n", cw, ch);
+      for (Argb p : canvas.px) {
+        unsigned a = p >> 24;
+        unsigned char rgb[3] = {(unsigned char)(((p >> 16) & 0xff) * a / 255),
+                                (unsigned char)(((p >> 8) & 0xff) * a / 255),
+                                (unsigned char)((p & 0xff) * a / 255)};
+        std::fwrite(rgb, 1, 3, f);
+      }
+      std::fclose(f);
+    }
+  }
+
+  if (ow <= 0 || oh <= 0)
+    return;  // no window yet; re-rendered when osd-width changes
+
+  if (!has) {
+    if (osd_visible_) {
+      const char *cmd[] = {"overlay-remove", "0", nullptr};
+      mpv_command(mpv_, cmd);
+      osd_visible_ = false;
+    }
+    return;
+  }
+
+  // Fit the OSD canvas into the window, keeping its aspect ratio.
+  double s = std::min(double(ow) / cw, double(oh) / ch);
+  double offx = (ow - cw * s) / 2, offy = (oh - ch * s) / 2;
+  int dx = int(std::lround(offx + bx * s)), dy = int(std::lround(offy + by * s));
+  int dw = std::max(1, int(std::lround(bw * s))), dh = std::max(1, int(std::lround(bh * s)));
+
+  for (int attempt = 0; attempt < 2; attempt++) {
+    int iw = overlay_scaling_ ? bw : dw, ih = overlay_scaling_ ? bh : dh;
+    auto &buf = osd_buf_[osd_buf_idx_];
+    size_t stride = size_t(iw) * 4;
+    buf.resize(stride * ih);
+    scale_to_premultiplied_bgra(canvas, bx, by, bw, bh, iw, ih, buf.data(), stride);
+
+    std::string sx = std::to_string(dx), sy = std::to_string(dy);
+    std::string addr = "&" + std::to_string(reinterpret_cast<uintptr_t>(buf.data()));
+    std::string sw = std::to_string(iw), sh = std::to_string(ih), ss = std::to_string(stride);
+    std::string sdw = std::to_string(dw), sdh = std::to_string(dh);
+    const char *cmd_scaled[] = {"overlay-add", "0", sx.c_str(), sy.c_str(), addr.c_str(), "0",
+                                "bgra", sw.c_str(), sh.c_str(), ss.c_str(), sdw.c_str(),
+                                sdh.c_str(), nullptr};
+    const char *cmd_plain[] = {"overlay-add", "0", sx.c_str(), sy.c_str(), addr.c_str(), "0",
+                               "bgra", sw.c_str(), sh.c_str(), ss.c_str(), nullptr};
+    int r = mpv_command(mpv_, overlay_scaling_ ? cmd_scaled : cmd_plain);
+    if (r >= 0) {
+      osd_buf_idx_ ^= 1;
+      osd_visible_ = true;
+      return;
+    }
+    if (!overlay_scaling_) {
+      log(0, std::string("overlay-add failed: ") + mpv_error_string(r));
+      return;
+    }
+    log(1, "mpv overlay-add without scaling support, scaling OSD in software");
+    overlay_scaling_ = false;
+  }
+}
+
+} // namespace vdrfe

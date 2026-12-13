@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+Mock vdr-plugin-xineliboutput server for testing vdr-mpvfe without a VDR.
+
+It speaks the xineliboutput network protocol (control + TCP data channel),
+streams MPEG-TS files in real time like VDR's live TV, forwards only the
+selected audio track (like VDR), and draws a small OSD menu that reacts to
+the keys the client sends.
+
+    testbench/gen_media.sh media
+    testbench/mockvdr.py media/hd.ts media/sd.ts
+
+Keys (XKeySym names as sent by vdr-sxfe / vdr-mpvfe, or direct VDR keys):
+    m / Menu        toggle the menu          Up, Down, Return / Ok  navigate
+    Prior / Next    channel up / down        p / Pause              pause
+    a / Audio       next audio track         i / Info               info bar
+Every received message is logged as a JSON line (--log) for automated tests.
+"""
+
+import argparse
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:  # OSD drawing needs Pillow
+    Image = None
+
+GREETING = "VDR-2.6.9 xineliboutput-2.3.0 OSDSTREAM READY"
+
+CONFIG_LINES = [
+    "NOVIDEO 0", "LIVE 1", "TRICKSPEED -1", "VOLUME 100", "DEINTERLACE tvtime",
+    "AUDIODELAY 0", "AUDIOCOMPRESSION 100", "AUDIOSURROUND 0", "SPEAKERS 12",
+    "EQUALIZER 0 0 0 0 0 0 0 0 0 0", "POST tvtime On method=Vertical",
+    "OVERSCAN 0", "VIDEO_PROPERTIES -1 -1 -1 -1 -1 -1 0", "SCR Sync 90000",
+    "HDMODE 1", "CONFIG END", "CLEAR",
+]
+
+OSD_W, OSD_H = 1280, 720
+
+# osd_command_t ids
+OSD_Size, OSD_Close, OSD_Commit, OSD_Set_HDMV, OSD_Set_ARGBRLE = 1, 5, 7, 10, 13
+
+
+# --------------------------------------------------------------- RLE encoders
+
+def _len_bytes(flag, n):
+    if n < 64:
+        return bytes([flag | n])
+    return bytes([flag | 0x40 | ((n >> 8) & 0x3f), n & 0xff])
+
+
+def encode_argb_rle(px, w, h):
+    """px: list of 0xAARRGGBB ints, row major. Returns (bytes, num_rle)."""
+    out = bytearray()
+    num = 0
+    for y in range(h):
+        row = px[y * w:(y + 1) * w]
+        color, run = row[0], 1
+        def put(c, n):
+            nonlocal num
+            num += 1
+            if (c >> 24) and n == 1:
+                out.extend(struct.pack(">I", c))
+            elif not (c >> 24):
+                out.append(0)
+                out.extend(_len_bytes(0, n))
+            else:
+                out.append(0)
+                out.extend(_len_bytes(0x80, n))
+                out.extend(struct.pack(">I", c))
+        for x in range(1, w):
+            p = row[x]
+            if (p == color or not ((p | color) >> 24)) and run < 0x3fff:
+                run += 1
+            else:
+                put(color, run)
+                color, run = p, 1
+        if color >> 24:
+            put(color, run)
+        put(0, 0)
+    return bytes(out), num
+
+
+def osd_header(cmd, wnd=0, x=0, y=0, w=0, h=0, datalen=0, num_rle=0,
+               has_data=False, colors=0, has_pal=False, flags=0, layer=0):
+    return struct.pack(">BBBBqIHHHHIIQIQHHHHBB", 62, cmd, wnd, layer, 0, 0, x, y, w, h,
+                       datalen, num_rle, 1 if has_data else 0, colors,
+                       1 if has_pal else 0, 0, 0, 0, 0, flags, 0)
+
+
+# --------------------------------------------------------------- media
+
+def probe_rate(path):
+    """Bytes per second of a constant-mux-rate transport stream."""
+    try:
+        d = float(subprocess.check_output(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=nw=1:nk=1", path]).decode().strip())
+        return os.path.getsize(path) / d
+    except Exception:
+        return 500000.0
+
+
+class Channel:
+    def __init__(self, path, number):
+        self.path = path
+        self.number = number
+        self.name = os.path.splitext(os.path.basename(path))[0].upper()
+        self.rate = probe_rate(path)
+        with open(path, "rb") as f:
+            self.data = f.read()
+        self.data = self.data[:len(self.data) // 188 * 188]
+        self.audio_pids = []
+        self.header = b""
+        self._scan()
+
+    def _scan(self):
+        pat = pmt = None
+        pmt_pid = None
+        for off in range(0, min(len(self.data), 188 * 5000), 188):
+            pkt = self.data[off:off + 188]
+            pid = ((pkt[1] & 0x1f) << 8) | pkt[2]
+            pusi = pkt[1] & 0x40
+            if pid == 0 and pusi and pat is None:
+                pat = pkt
+                p = 5 + pkt[4]
+                pmt_pid = ((pkt[p + 10] & 0x1f) << 8) | pkt[p + 11]
+            elif pmt_pid is not None and pid == pmt_pid and pusi and pmt is None:
+                pmt = pkt
+                p = 5 + pkt[4]
+                seclen = ((pkt[p + 1] & 0x0f) << 8) | pkt[p + 2]
+                end = p + 3 + seclen - 4
+                pil = ((pkt[p + 10] & 0x0f) << 8) | pkt[p + 11]
+                q = p + 12 + pil
+                while q + 5 <= end:
+                    st = pkt[q]
+                    epid = ((pkt[q + 1] & 0x1f) << 8) | pkt[q + 2]
+                    eil = ((pkt[q + 3] & 0x0f) << 8) | pkt[q + 4]
+                    if st in (0x03, 0x04, 0x0f, 0x11, 0x81, 0x87, 0x06):
+                        self.audio_pids.append(epid)
+                    q += 5 + eil
+            if pat and pmt:
+                break
+        self.header = (pat or b"") + (pmt or b"")
+
+
+# --------------------------------------------------------------- server
+
+class Client:
+    def __init__(self, cid, sock, addr):
+        self.id = cid
+        self.ctrl = sock
+        self.addr = addr
+        self.data = None
+        self.lock = threading.Lock()
+        self.config_ok = False
+        self.argb = False
+
+    def send(self, line):
+        self.send_raw((line + "\r\n").encode())
+
+    def send_raw(self, b):
+        with self.lock:
+            try:
+                self.ctrl.sendall(b)
+            except OSError:
+                pass
+
+
+class MockVdr:
+    def __init__(self, args):
+        self.args = args
+        self.channels = [Channel(p, i + 1) for i, p in enumerate(args.media)]
+        self.cur = 0
+        self.audio_idx = 0
+        self.clients = {}
+        self.next_id = 0
+        self.lock = threading.RLock()
+        self.pos = 0              # stream position (bytes sent on the data stream)
+        self.paused = False
+        self.menu_open = False
+        self.menu_sel = 0
+        self.menu_items = ["Channel up", "Channel down", "Pause / play",
+                           "Next audio track", "Close menu"]
+        self.info_until = 0
+        self.token = 0
+        self.log_file = open(args.log, "a") if args.log else None
+        self.stop = False
+        self._switched = False
+
+    # ---------------------------------------------------------- logging
+    def event(self, kind, **kw):
+        rec = {"t": round(time.time(), 3), "ev": kind}
+        rec.update(kw)
+        line = json.dumps(rec)
+        if self.log_file:
+            self.log_file.write(line + "\n")
+            self.log_file.flush()
+        if not self.args.quiet:
+            print(line, flush=True)
+
+    # ---------------------------------------------------------- network
+    def serve(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind((self.args.bind, self.args.port))
+        srv.listen(8)
+        port = srv.getsockname()[1]
+        self.event("listening", port=port)
+        if self.args.port_file:
+            with open(self.args.port_file, "w") as f:
+                f.write(str(port))
+        threading.Thread(target=self.streamer, daemon=True).start()
+        threading.Thread(target=self.osd_timer, daemon=True).start()
+        while not self.stop:
+            sock, addr = srv.accept()
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            threading.Thread(target=self.handle_conn, args=(sock, addr), daemon=True).start()
+
+    def handle_conn(self, sock, addr):
+        f = sock.makefile("rb")
+        first = f.readline().decode(errors="replace").strip()
+        if first == "CONTROL":
+            with self.lock:
+                cid = self.next_id
+                self.next_id += 1
+                c = Client(cid, sock, addr)
+                self.clients[cid] = c
+            c.send(GREETING)
+            c.send("CLIENT-ID %d" % cid)
+            self.event("control", client=cid, addr=addr[0])
+            self.control_loop(c, f)
+        elif first.startswith("DATA "):
+            cid = int(first.split()[1])
+            with self.lock:
+                c = self.clients.get(cid)
+            if not c:
+                sock.sendall(b"TCP: Error in request (ClientId).\r\n")
+                sock.close()
+                return
+            sock.sendall(b"DATA\r\n")
+            ch = self.channels[self.cur]
+            hdr = ch.header
+            sock.sendall(struct.pack(">QIB", 0, len(hdr), 0) + hdr)
+            c.data = sock
+            self.event("data", client=cid, request=first)
+        else:
+            self.event("unknown_connection", line=first)
+            sock.close()
+
+    def control_loop(self, c, f):
+        while True:
+            line = f.readline()
+            if not line:
+                break
+            line = line.decode(errors="replace").rstrip("\r\n")
+            self.event("recv", client=c.id, line=line)
+            if line == "CONFIG":
+                for l in CONFIG_LINES:
+                    if l.startswith("LIVE"):
+                        l = "LIVE 1"
+                    if l.startswith("TRICKSPEED"):
+                        l = "TRICKSPEED %d" % (0 if self.paused else -1)
+                    c.send(l)
+                c.config_ok = True
+                self.refresh_osd(c)
+            elif line.startswith("INFO ARGBOSD"):
+                c.argb = True
+            elif line.startswith("KEY "):
+                self.on_key(line[4:].strip())
+            elif line == "CLOSE":
+                break
+        self.event("disconnect", client=c.id)
+        with self.lock:
+            self.clients.pop(c.id, None)
+        for s in (c.ctrl, c.data):
+            try:
+                s and s.close()
+            except OSError:
+                pass
+
+    def broadcast(self, line):
+        with self.lock:
+            for c in list(self.clients.values()):
+                if c.config_ok:
+                    c.send(line)
+
+    def send_data(self, pos, payload, sid=0):
+        hdr = struct.pack(">QIB", pos, len(payload), sid)
+        with self.lock:
+            clients = list(self.clients.values())
+        for c in clients:
+            if c.data is None:
+                continue
+            try:
+                c.data.sendall(hdr + payload)
+            except OSError:
+                c.data = None
+
+    # ---------------------------------------------------------- stream
+    def clear(self):
+        """Like cXinelibThread::Clear(): DISCARD on control + data channel."""
+        msg = "DISCARD %d 0" % self.pos
+        self.broadcast(msg)
+        self.send_data(0xffffffffffffffff, (msg + "\r\n").encode() + b"\0", sid=0xff)
+
+    def streamer(self):
+        offset = 0
+        chunk = 188 * 40
+        t_next = time.monotonic()
+        while not self.stop:
+            with self.lock:
+                ch = self.channels[self.cur]
+                if self._switched:
+                    offset = 0
+                    self._switched = False
+                if self.paused:
+                    data = b""
+                else:
+                    if offset >= len(ch.data):
+                        offset = 0
+                        self.clear()  # loop: behaves like a channel switch
+                        self.send_data(self.pos, ch.header)
+                        self.pos += len(ch.header)
+                    data = ch.data[offset:offset + chunk]
+                    offset += len(data)
+                    apids = ch.audio_pids
+                    if len(apids) > 1:
+                        # forward only the selected audio track (like VDR)
+                        sel = apids[self.audio_idx % len(apids)]
+                        out = bytearray()
+                        for i in range(0, len(data), 188):
+                            pkt = data[i:i + 188]
+                            pid = ((pkt[1] & 0x1f) << 8) | pkt[2]
+                            if pid in apids and pid != sel:
+                                continue
+                            out += pkt
+                        data = bytes(out)
+                    self.send_data(self.pos, data)
+                    self.pos += len(data)
+            if not data:
+                time.sleep(0.02)
+                t_next = time.monotonic()
+                continue
+            t_next += chunk / ch.rate
+            delay = t_next - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            elif delay < -1:
+                t_next = time.monotonic()
+
+    def switch_channel(self, delta):
+        with self.lock:
+            self.cur = (self.cur + delta) % len(self.channels)
+            self._switched = True
+            ch = self.channels[self.cur]
+            self.clear()
+            self.send_data(self.pos, ch.header)
+            self.pos += len(ch.header)
+        self.event("channel", number=ch.number, name=ch.name)
+        self.info_until = time.time() + 3
+        self.refresh_osd()
+
+    # ---------------------------------------------------------- keys
+    KEYS = {
+        "XKeySym m": "Menu", "Menu": "Menu",
+        "XKeySym Up": "Up", "Up": "Up", "XKeySym Down": "Down", "Down": "Down",
+        "XKeySym Return": "Ok", "Ok": "Ok", "XKeySym Escape": "Back", "Back": "Back",
+        "XKeySym Prior": "Channel+", "Channel+": "Channel+",
+        "XKeySym Next": "Channel-", "Channel-": "Channel-",
+        "XKeySym p": "Pause", "Pause": "Pause", "Play/Pause": "Pause",
+        "XKeySym a": "Audio", "Audio": "Audio", "XKeySym i": "Info", "Info": "Info",
+    }
+
+    def on_key(self, key):
+        k = self.KEYS.get(key)
+        self.event("key", key=key, vdr=k)
+        if k == "Menu":
+            self.menu_open = not self.menu_open
+        elif k == "Back":
+            self.menu_open = False
+        elif k in ("Up", "Down") and self.menu_open:
+            d = -1 if k == "Up" else 1
+            self.menu_sel = (self.menu_sel + d) % len(self.menu_items)
+        elif k == "Ok" and self.menu_open:
+            item = self.menu_sel
+            self.menu_open = item != 4 and self.menu_open
+            [lambda: self.switch_channel(1), lambda: self.switch_channel(-1),
+             self.toggle_pause, self.next_audio, lambda: None][item]()
+        elif k == "Channel+":
+            self.switch_channel(1)
+        elif k == "Channel-":
+            self.switch_channel(-1)
+        elif k == "Pause":
+            self.toggle_pause()
+        elif k == "Audio":
+            self.next_audio()
+        elif k == "Info":
+            self.info_until = time.time() + 3
+        self.refresh_osd()
+
+    def toggle_pause(self):
+        self.paused = not self.paused
+        self.broadcast("TRICKSPEED %d" % (0 if self.paused else -1))
+        self.event("pause", paused=self.paused)
+
+    def next_audio(self):
+        with self.lock:
+            self.audio_idx += 1
+            ch = self.channels[self.cur]
+            pid = ch.audio_pids[self.audio_idx % len(ch.audio_pids)] if ch.audio_pids else None
+        self.event("audio", pid=pid)
+
+    # ---------------------------------------------------------- OSD
+    def osd_timer(self):
+        shown = False
+        while not self.stop:
+            vis = time.time() < self.info_until
+            if shown and not vis:
+                self.refresh_osd()
+            shown = vis
+            time.sleep(0.2)
+
+    def render_windows(self):
+        """Returns list of (wnd, x, y, PIL RGBA image)."""
+        wins = []
+        if Image is None:
+            return wins
+        font = None
+        for f in ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                  "/usr/share/fonts/TTF/DejaVuSans.ttf"):
+            if os.path.exists(f):
+                font = ImageFont.truetype(f, 28)
+                break
+        font = font or ImageFont.load_default()
+        if self.menu_open:
+            w, h = 520, 60 + 50 * len(self.menu_items)
+            img = Image.new("RGBA", (w, h), (20, 30, 60, 220))
+            d = ImageDraw.Draw(img)
+            d.rectangle([0, 0, w - 1, 48], fill=(200, 140, 0, 255))
+            d.text((16, 8), "Mock VDR menu", fill=(0, 0, 0, 255), font=font)
+            for i, it in enumerate(self.menu_items):
+                y = 60 + 50 * i
+                if i == self.menu_sel:
+                    d.rectangle([8, y - 4, w - 9, y + 40], fill=(255, 255, 255, 255))
+                    col = (0, 0, 0, 255)
+                else:
+                    col = (230, 230, 230, 255)
+                d.text((24, y), it, fill=col, font=font)
+            wins.append((1, 380, 120, img))
+        if time.time() < self.info_until:
+            ch = self.channels[self.cur]
+            w, h = 1112, 121
+            img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            d.rounded_rectangle([0, 0, w - 1, h - 1], 20, fill=(10, 10, 10, 200))
+            d.text((30, 20), "%d  %s" % (ch.number, ch.name), fill=(252, 192, 36, 255), font=font)
+            apids = ch.audio_pids
+            if apids:
+                pid = apids[self.audio_idx % len(apids)]
+                d.text((30, 70), "audio pid 0x%x%s" % (pid, "  (paused)" if self.paused else ""),
+                       fill=(220, 220, 220, 255), font=font)
+            wins.append((2, 84, 560, img))
+        return wins
+
+    def refresh_osd(self, only=None):
+        wins = self.render_windows()
+        with self.lock:
+            targets = [only] if only else [c for c in self.clients.values() if c.config_ok]
+        for c in targets:
+            msgs = [b"OSDCMD\r\n" + osd_header(OSD_Size, w=OSD_W, h=OSD_H)]
+            for wnd in (1, 2):
+                if wnd not in [w[0] for w in wins]:
+                    msgs.append(b"OSDCMD\r\n" + osd_header(OSD_Close, wnd=wnd))
+            for wnd, x, y, img in wins:
+                px = [(a << 24) | (r << 16) | (g << 8) | b for (r, g, b, a) in img.getdata()]
+                data, num = encode_argb_rle(px, img.width, img.height)
+                msgs.append(b"OSDCMD\r\n" + osd_header(
+                    OSD_Set_ARGBRLE, wnd=wnd, x=x, y=y, w=img.width, h=img.height,
+                    datalen=len(data), num_rle=num, has_data=True, flags=0x10) + data)
+            msgs.append(b"OSDCMD\r\n" + osd_header(OSD_Commit))
+            c.send_raw(b"".join(msgs))
+        self.event("osd", windows=[w[0] for w in wins])
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("media", nargs="+", help="MPEG-TS files, one per channel")
+    ap.add_argument("--port", type=int, default=37890)
+    ap.add_argument("--bind", default="127.0.0.1")
+    ap.add_argument("--port-file", help="write the listening port here")
+    ap.add_argument("--log", help="append JSON event lines to this file")
+    ap.add_argument("--quiet", action="store_true")
+    args = ap.parse_args()
+    MockVdr(args).serve()
+
+
+if __name__ == "__main__":
+    main()

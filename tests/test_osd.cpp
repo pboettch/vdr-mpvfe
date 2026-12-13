@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "minitest.h"
+#include "osd_compositor.h"
+
+using namespace vdrfe;
+
+namespace {
+
+OsdCommand make_argb_window(int wnd, int x, int y, int w, int h, Argb color, uint8_t layer = 0)
+{
+  std::vector<Argb> px(size_t(w) * h, color);
+  OsdCommand c;
+  c.hdr.cmd   = OsdCmdId::SetArgbRle;
+  c.hdr.wnd   = uint8_t(wnd);
+  c.hdr.layer = layer;
+  c.hdr.x = uint16_t(x);
+  c.hdr.y = uint16_t(y);
+  c.hdr.w = uint16_t(w);
+  c.hdr.h = uint16_t(h);
+  c.data  = encode_argb_rle(px.data(), w, h, c.hdr.num_rle);
+  c.hdr.datalen  = uint32_t(c.data.size());
+  c.hdr.has_data = true;
+  return c;
+}
+
+OsdCommand simple(OsdCmdId id, int wnd = 0, int w = 0, int h = 0, uint8_t flags = 0)
+{
+  OsdCommand c;
+  c.hdr.cmd   = id;
+  c.hdr.wnd   = uint8_t(wnd);
+  c.hdr.w     = uint16_t(w);
+  c.hdr.h     = uint16_t(h);
+  c.hdr.flags = flags;
+  return c;
+}
+
+} // namespace
+
+TEST(osd_header_roundtrip)
+{
+  OsdCommandHeader h;
+  h.cmd = OsdCmdId::SetHdmv;
+  h.wnd = 3;
+  h.layer = 2;
+  h.pts = 0x123456789LL;
+  h.delay_ms = 40;
+  h.x = 102; h.y = 542; h.w = 1112; h.h = 121;
+  h.datalen = 956; h.num_rle = 77; h.has_data = true;
+  h.colors = 3; h.has_palette = true;
+  h.dirty = {1, 2, 3, 4};
+  h.flags = 0x12; h.scaling = 2;
+  uint8_t buf[62];
+  CHECK_EQ(write_osd_header(h, buf), size_t(62));
+  OsdCommandHeader r;
+  CHECK(parse_osd_header(buf, sizeof(buf), r));
+  CHECK_EQ(int(r.cmd), int(OsdCmdId::SetHdmv));
+  CHECK_EQ(r.pts, h.pts);
+  CHECK_EQ(r.x, 102); CHECK_EQ(r.h, 121);
+  CHECK_EQ(r.datalen, 956u);
+  CHECK_EQ(r.payload_size(), size_t(3 * 4 + 956));
+  CHECK_EQ(int(r.flags), 0x12);
+  CHECK_EQ(int(r.scaling), 2);
+  CHECK_EQ(r.dirty.y2, 4);
+}
+
+TEST(osd_header_rejects_short_and_huge)
+{
+  uint8_t buf[62] = {0};
+  buf[0] = 59;
+  OsdCommandHeader r;
+  CHECK(!parse_osd_header(buf, sizeof(buf), r));
+  OsdCommandHeader h;
+  h.colors = 100000;
+  h.has_palette = true;
+  write_osd_header(h, buf);
+  CHECK(!parse_osd_header(buf, sizeof(buf), r));
+}
+
+TEST(compositor_size_set_close)
+{
+  OsdCompositor c;
+  CHECK(c.apply(simple(OsdCmdId::Size, 0, 1280, 720)));
+  CHECK_EQ(c.width(), 1280);
+  CHECK(!c.apply(simple(OsdCmdId::Size, 0, 1280, 720)));  // unchanged
+  CHECK(c.apply(make_argb_window(1, 100, 50, 20, 10, 0xff00ff00)));
+  int x, y, w, h;
+  CHECK(c.bounds(x, y, w, h));
+  CHECK_EQ(x, 100); CHECK_EQ(y, 50); CHECK_EQ(w, 20); CHECK_EQ(h, 10);
+  auto img = c.compose();
+  CHECK_EQ(img.at(105, 55), 0xff00ff00u);
+  CHECK_EQ(img.at(99, 55), 0u);
+  // close with REFRESH flag is ignored (xineliboutput semantics)
+  CHECK(!c.apply(simple(OsdCmdId::Close, 1, 0, 0, OSDFLAG_REFRESH)));
+  CHECK(!c.empty());
+  CHECK(c.apply(simple(OsdCmdId::Close, 1)));
+  CHECK(c.empty());
+  CHECK(!c.bounds(x, y, w, h));
+}
+
+TEST(compositor_layers_and_alpha)
+{
+  OsdCompositor c;
+  c.apply(simple(OsdCmdId::Size, 0, 100, 100));
+  // window 5 on layer 0, window 2 on layer 1 -> window 2 is on top
+  c.apply(make_argb_window(5, 0, 0, 10, 10, 0xffff0000, 0));
+  c.apply(make_argb_window(2, 5, 5, 10, 10, 0xff0000ff, 1));
+  auto img = c.compose();
+  CHECK_EQ(img.at(7, 7), 0xff0000ffu);
+  CHECK_EQ(img.at(2, 2), 0xffff0000u);
+  // semi transparent white over opaque red
+  c.apply(make_argb_window(9, 0, 0, 1, 1, 0x80ffffff, 7));
+  img = c.compose();
+  Argb p = img.at(0, 0);
+  CHECK_EQ(p >> 24, 0xffu);
+  CHECK(((p >> 16) & 0xff) == 0xff);
+  CHECK(((p >> 8) & 0xff) > 0x70 && ((p >> 8) & 0xff) < 0x90);
+}
+
+TEST(compositor_clips_to_canvas)
+{
+  OsdCompositor c;
+  c.apply(simple(OsdCmdId::Size, 0, 50, 50));
+  c.apply(make_argb_window(0, 40, 40, 20, 20, 0xffffffff));
+  int x, y, w, h;
+  CHECK(c.bounds(x, y, w, h));
+  CHECK_EQ(w, 10);
+  CHECK_EQ(h, 10);
+  auto img = c.compose();
+  CHECK_EQ(img.at(49, 49), 0xffffffffu);
+}
+
+TEST(compositor_refresh_without_data_moves_window)
+{
+  OsdCompositor c;
+  c.apply(make_argb_window(1, 0, 0, 4, 4, 0xff112233));
+  OsdCommand mv = simple(OsdCmdId::SetArgbRle, 1, 4, 4);
+  mv.hdr.x = 10;
+  CHECK(c.apply(mv));
+  CHECK_EQ(c.windows().at(1).x, 10);
+  CHECK_EQ(c.windows().at(1).img.at(0, 0), 0xff112233u);
+}
+
+TEST(compositor_bad_bitmap_reports_error)
+{
+  OsdCompositor c;
+  OsdCommand bad = make_argb_window(1, 0, 0, 4, 4, 0xff112233);
+  bad.data.resize(2);
+  std::string err;
+  CHECK(!c.apply(bad, &err));
+  CHECK(!err.empty());
+  CHECK(c.empty());
+}
+
+TEST(scale_premultiplies)
+{
+  ArgbImage src(2, 1);
+  src.at(0, 0) = 0x80ff0000;  // half transparent red
+  src.at(1, 0) = 0xff0000ff;  // opaque blue
+  uint8_t out[8];
+  scale_to_premultiplied_bgra(src, 0, 0, 2, 1, 2, 1, out, 8);
+  // BGRA premultiplied
+  CHECK_EQ(int(out[0]), 0);
+  CHECK_EQ(int(out[2]), 128);
+  CHECK_EQ(int(out[3]), 128);
+  CHECK_EQ(int(out[4]), 255);
+  CHECK_EQ(int(out[7]), 255);
+}
+
+TEST(scale_up_and_down)
+{
+  ArgbImage src(4, 4, 0xffffffff);
+  std::vector<uint8_t> up(8 * 8 * 4), down(2 * 2 * 4);
+  scale_to_premultiplied_bgra(src, 0, 0, 4, 4, 8, 8, up.data(), 8 * 4);
+  scale_to_premultiplied_bgra(src, 0, 0, 4, 4, 2, 2, down.data(), 2 * 4);
+  for (auto b : up)
+    CHECK_EQ(int(b), 255);
+  for (auto b : down)
+    CHECK_EQ(int(b), 255);
+}

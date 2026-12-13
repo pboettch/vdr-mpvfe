@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Remembers the most recent PAT and PMT of an MPEG-TS stream so they can
+// be re-inserted at the start of a new demuxer session (after a flush the
+// server does not necessarily repeat them before the next video frame).
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace vdrfe {
+
+constexpr size_t kTsPacketSize = 188;
+
+enum class PayloadKind { Unknown, TransportStream, Pes };
+
+// Classify the start of a payload (0x47 sync byte or 00 00 01 start code).
+PayloadKind classify_payload(const uint8_t *p, size_t n);
+
+class TsPsiCache {
+public:
+  // Inspect TS packets (n should be a multiple of 188; a trailing partial
+  // packet is ignored).
+  void feed(const uint8_t *p, size_t n);
+
+  // PAT followed by PMT packets, or empty if not both are known yet.
+  std::vector<uint8_t> psi() const;
+
+  int  pmt_pid() const { return pmt_pid_; }
+  void clear();
+
+  struct EsInfo {
+    int pid = -1;
+    int stream_type = 0;
+    bool is_audio() const;
+    bool is_video() const;
+  };
+  // Elementary streams listed in the last complete PMT.
+  const std::vector<EsInfo> &streams() const { return streams_; }
+
+  // Audio PID that carried data most recently (-1 if none). VDR forwards
+  // only the selected audio track although the PMT lists all of them.
+  int active_audio_pid() const { return active_audio_pid_; }
+
+private:
+  void on_packet(const uint8_t *pkt);
+  void parse_pmt(const std::vector<uint8_t> &pkts);
+
+  std::vector<uint8_t> pat_;
+  std::vector<uint8_t> pmt_;      // complete PMT section packets
+  std::vector<uint8_t> pmt_acc_;  // PMT being collected
+  int pmt_pid_ = -1;
+  std::vector<EsInfo> streams_;
+  int active_audio_pid_ = -1;
+};
+
+} // namespace vdrfe
