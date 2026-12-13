@@ -1,0 +1,77 @@
+# vdr-mpvfe
+
+Remote frontend for [vdr-plugin-xineliboutput](https://sourceforge.net/projects/xineliboutput/)
+built on libmpv: a replacement for `vdr-sxfe` that keeps VDR's keyboard control and OSD and
+needs no change on the server. Meant for public release (GPL-2.0-or-later, SPDX header in every
+source file), so nothing private goes into tracked files.
+
+Read [docs/lessons.md](docs/lessons.md) before changing the stream, trick play, OSD or position
+(GETSTC) code: it holds what the real VDR, the plugin and mpv do, which the code alone does not
+show. The wire protocol is in [docs/protocol.md](docs/protocol.md). Machine specific notes (test
+server, what may be done on it) are in `CLAUDE.local.md`, which git ignores; read it before any
+test against a real VDR.
+
+## Layout
+
+- `src/core` — protocol logic without I/O: session state machine (flush/discard, trick speed,
+  sync replies, STC), OSD decoders and compositor, PAT/PMT cache, trick play retiming
+  (`TsRetimer`) and H.264 renumbering (`H264Renumber`), key mapping. Fully unit tested.
+- `src/net` — sockets, control/data connections, LAN discovery.
+- `src/app` — libmpv player (`MpvPlayer`, stream callback `vdrfe://<generation>`), options, main.
+- `tests/` — unit tests (`minitest.h`, `build/vdrfe_tests [filter]`).
+- `testbench/` — `mockvdr.py` (mock xineliboutput server), `run_integration.py` (end-to-end test
+  of the headless client against it), `gen_media.sh` (test channels).
+- `tools/` — debugging helpers (see below).
+
+## Build and test
+
+```sh
+cmake -S . -B build -G Ninja && cmake --build build
+ctest --test-dir build --output-on-failure          # unit + integration
+cmake -S . -B build-asan -G Ninja -DVDRFE_SANITIZE=ON && cmake --build build-asan
+./build-asan/vdrfe_tests
+ASAN_OPTIONS=detect_leaks=0 python3 -I testbench/run_integration.py build-asan/vdr-mpvfe build/testmedia
+```
+
+The integration test needs Python 3, Pillow and ffmpeg. It regenerates `build/testmedia` when
+`gen_media.sh` changes (stamp file). `VDRFE_ARGS="--hwdec=no"` passes extra client options. Run
+it a few times after timing related changes: it measures positions with about 1 s of margin.
+
+Before calling work done: unit tests, integration test and the sanitizer build all pass.
+
+## Rules for changes
+
+- A behaviour fix comes with a test that fails without it. For stream, trick play, OSD or
+  position behaviour that is usually the mock + `run_integration.py`, not only a unit test.
+  Check the failure for real (revert the fix or switch it off, run, restore).
+- The mock must behave like the real server where the client depends on it (flush before
+  TRICKSPEED, trick play starting and resuming at the frame nearest to the client's STC, the
+  position polls after Play, ...). When the real VDR shows something the mock does not, change
+  the mock first, then the client.
+- Per-stream mpv settings go into the `loadfile` file-local options in
+  `MpvPlayer::restart_stream`, never runtime property changes on a playing stream (see lessons).
+- New protocol knowledge goes into `docs/protocol.md`; findings about VDR, the plugin, mpv or
+  ffmpeg, and testing lessons, go into `docs/lessons.md`. That file is the project's memory:
+  update it in the same change.
+- The README "Known limitations" and feature list must match what was measured.
+- Windows: the code and CI job are kept compiling, but Windows is low priority.
+- Never commit captures of TV broadcasts (`--stream-dump` files, screenshots): copyrighted.
+  Keep them in a temporary directory.
+- Commit messages say what changed and why; end them with the `Co-Authored-By` trailer when
+  Claude wrote the change.
+
+## Debugging aids
+
+- `-v` debug, `-v -v -v` protocol trace including `trick picture N: pts orig -> fake` lines and
+  every `GETSTC`/`STC`.
+- `--vo=null --ao=null` headless, `--exit-after S`, `--script-keys "sleep:1500,m,DOWN,ENTER"`,
+  `--keys=vdr` (VDR key names: FORWARD -> FastFwd, PLAY, STOP, digits, ...).
+- `--osd-dump DIR` writes every composed OSD as PPM; `--stream-dump DIR` writes the stream as
+  handed to mpv, one `gen-N.ts` per flush (after retiming).
+- SVDRP (port 6419) to drive and check the server: `PLAY <n> [hh:mm:ss|begin]`, `CHAN`, `LSTR`,
+  `LSTR <n>` (info, `X 1` = MPEG-2, `X 5` = H.264), `LSTT`, `HITK <key>`.
+- `tools/vdr_ptsindex.py` (run on the VDR machine, read-only) lists the keyframes of a recording
+  with the PTS VDR stores for them; `tools/retime_file.cpp` (target `vdrfe_retime_file`) runs
+  `TsRetimer` offline over an I-frame trick play stream that still has its original timestamps.
+- VDR 2.6.9 / plugin sources are worth reading for server behaviour: `dvbplayer.c`
+  (`cPtsIndex`, `Empty`, `Action`), xineliboutput `frontend_svr.c`, `device.c`.

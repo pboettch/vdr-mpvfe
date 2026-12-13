@@ -1,0 +1,121 @@
+# Lessons learned
+
+What the real server, the plugin, mpv and ffmpeg do, found while building vdr-mpvfe against
+VDR 2.6.9 with vdr-plugin-xineliboutput 2.3.0 and libmpv 0.42. None of it is visible from the
+code alone, and most of it was expensive to find. Keep it current: add to it in the same change
+that acts on a new finding. The wire format itself is in [protocol.md](protocol.md).
+
+## Server and plugin behaviour
+
+- **Only the selected audio PID is forwarded**, while the PMT lists all audio tracks. A demuxer
+  that waits for every listed stream waits forever (see probing below).
+- **After DISCARD/BLANK the demuxer starts from scratch.** On a channel switch the server sends
+  the new PAT/PMT first. On a flush within the same stream (trick mode change, jump) it does
+  not: the client repeats the cached PAT/PMT only when the new data does not start with a PAT.
+  Inserting it always gave lavf two programs and the wrong audio.
+- **Live TV and recordings since VDR 1.7 are MPEG-TS, recordings made by VDR before 1.7 are sent
+  as bare PES packets.** The format can change at any flush (live TV, then replay of an old
+  recording), so it is detected on the first data after every flush, not once per connection.
+- **DVB subtitles are drawn by VDR into the OSD**; the player's own subtitles stay off.
+- **Fast forward and fast rewind both arrive as `TRICKSPEED -n Backwards`** (the plugin sets
+  Backwards after every flush, also for forward): only I-frames, no audio, PTS jumping forward
+  or running backwards. VDR reads one I-frame per 0.4 s of recording in fast mode and sends as
+  fast as the frontend's buffers accept: the frontend paces trick play. The xine frontend showed
+  each picture 12 frame durations / n; vdr-mpvfe does the same (40 ms at n = 12).
+- **The order on trick mode changes is DISCARD first, then TRICKSPEED**, so the stream has already
+  been reopened with normal-play settings when the client learns about trick play. The session
+  reopens the still empty stream once more when I-frame mode starts.
+- **GETSTC goes to every connected frontend and the plugin uses the first `STC` reply**
+  (`cXinelibServer::GetSTC`, a `cFuture` set by the first answer). VDR resumes replay after
+  fast forward/rewind (`cDvbPlayer::Empty`: `FindIndex(DeviceGetSTC())`), shows the replay
+  progress and saves the resume point from that value. A frontend on the VDR machine itself
+  always answers first. With a vdr-sxfe running there, replay resumed ~24 s short of the
+  picture shown (MPEG-2) or where trick play started (H.264), and for a while this looked like a
+  VDR bug. With vdr-mpvfe as the only frontend it resumes within a second.
+- **VDR keeps its own list of the frames it handed to the device (`cPtsIndex`, 1024 entries,
+  32 bit PTS)** with the PTS of the first PES with a PTS in each frame's data (`TsGetPts`, any
+  PID; each keyframe of a TS recording starts with PAT, PMT, then video). `FindIndex` returns the
+  entry closest to the STC, or the last result when the list is empty.
+- **At the end of a recording during fast forward VDR sets `eof` and polls GETSTC in a tight loop**
+  (thousands of queries in seconds) until the frontend has shown the last frame. A test that
+  starts near the end of a recording measures this, not normal resume behaviour: start test
+  replays in the middle (`PLAY <n> 0:20:00`).
+- **On connect the server re-sends only part of an open menu** (whatever it redraws next).
+  vdr-sxfe gets the same; not a client problem.
+- **True-colour OSDs are partial updates.** VDR skins redraw only the changed lines (e.g. two
+  menu lines when the cursor moves). ARGB commands paint into a per-window canvas of the OSD
+  size, as xine's `osd_manager.c` does; Close (without REFRESH flag) drops the canvas, Size
+  starts a new one with the next update. Palette commands (RLE, LUT8, HDMV) replace the window.
+- **VDR's stop-recording prompt ("Aufzeichnung beenden?") times out after ~10 s**: open and
+  confirm it in one client run.
+
+## mpv, libmpv and ffmpeg
+
+- **Probing**: `demuxer-lavf-probe-info=nostreams`, small probesize and `analyzeduration` 0.5
+  make channel switches take ~0.2 s instead of ~1.6 s (waiting for audio tracks that never come).
+- **Bare PES is not detected reliably**: lavf's `mpeg` probe scores a video-only PES stream 25,
+  below mpv's acceptance threshold 26, so mpv kept probing ever larger blocks and never played.
+  When the session sees PES it tells the player, which opens the stream with
+  `demuxer-lavf-format=mpeg`.
+- **Never change `hwdec` (and similar decoder options) at runtime on the live stream**: mpv
+  reinitialises the decoder with a seek, which a non-seekable stream cannot do ("Cannot seek in
+  this stream"), and playback stops. Per-stream settings go as file-local `loadfile` options
+  (`loadfile url replace -1 "opt=val,..."`, mpv ≥ 0.38 syntax; values containing `=` or `,`
+  quoted as `%<len>%value`).
+- **`time-pos` is 0 until the first picture of a new stream is shown.** Answering GETSTC with it
+  sends VDR to position 0 (resume point, progress). `MpvPlayer::stc()` returns -1 until
+  `MPV_EVENT_PLAYBACK_RESTART`, and the session then repeats the last position it reported.
+- **Slow I-frame trickles stall mpv** in several independent ways, each one found in turn:
+  - lavf probes for `analyzeduration` of stream time, i.e. ~12 pictures: use 0.05 s;
+  - frame threading delays the first output by one picture per thread: one thread;
+  - hardware decoding forces several threads and queues (VA-API: 4 threads whatever
+    `vd-lavc-threads` says): software decoding, cheap for a few I-frames per second;
+  - the decoder holds pictures back for B-frame reordering: `vd-lavc-o=flags=+low_delay`
+    (safe: I-frames only, renumbered in order);
+  - after every underrun `cache-pause` waits for a second of stream time (25 pictures):
+    `cache-pause=no`;
+  - a selected audio track waits forever for audio data: `aid=no` during I-frame trick play.
+- **H.264 decoders drop rewinding I-frames** as "no picture ooo" (out of order): their POC and
+  `frame_num` count backwards. Rewriting `frame_num` and `pic_order_cnt_lsb` in the slice
+  headers (fixed width, rewritten in place, checked for emulation prevention) makes them count
+  up. Broadcast streams use open GOPs (non-IDR keyframes with recovery points); with those, even
+  fast forward fails without renumbering.
+- **DTS must equal PTS for retimed trick pictures**: keeping the original PTS-DTS offset makes
+  DTS go backwards between the second field of one picture and the next picture.
+- **MP2 audio is opened with the `mp3float` decoder** (stream type 0x03 maps to MP3 without full
+  probing). Fine: FFmpeg's MPEG audio decoders handle all layers. The single "Error decoding
+  audio" after a switch is the cut-off first frame.
+
+## Testing
+
+- **A test proves something only if it fails without the fix.** The trick play test was checked
+  by switching off H.264 renumbering; the STC 0 check passed with the old client until the mock
+  polled the position after Play like VDR does.
+- **Test media must look like broadcasts**: open GOP, non-IDR keyframes, B-frames. With
+  closed-GOP IDR frames the rewind bug does not show.
+- **The mock must reproduce the server behaviour the client depends on**: DISCARD before
+  TRICKSPEED, video-only I-frames, trick play starting and resuming at the keyframe nearest to
+  the client's STC, position polling during trick play and for a while after Play. A mock that
+  started trick play at its send position made a correct client fail.
+- **Stale generated media hides changes**: the integration test regenerates media when
+  `gen_media.sh` changes.
+- **Only one frontend may be connected for position/resume measurements** (see GETSTC above).
+- **Timing based checks need margin and repeats**: run the integration test several times after
+  timing related changes.
+- **A test replay changes the recording's resume point** (and VDR remembers it); start test
+  replays at an explicit position.
+
+## Debugging techniques that worked
+
+- `--stream-dump` plus `ffprobe -show_entries frame=pts,pict_type` and `-count_frames` to tell
+  whether pictures are decodable at all, offline and repeatable.
+- The client's `-v -v -v` trace: `trick picture N: pts orig -> fake` lines next to the `STC`
+  replies show exactly what the client reported for which picture.
+- mpv's own log through the client: "Enter buffering", "Requesting N threads", "Found 'mpeg' at
+  score=25", "Cannot seek in this stream" each pointed straight at a cause.
+- VDR's replay progress display (press Ok during trick play, `--osd-dump`) shows which position
+  VDR derived from the STC; compare it with the client's `STC` replies.
+- `tools/vdr_ptsindex.py` on the VDR machine reproduces VDR's frame list from a recording's
+  `index` and `.ts` files (read-only) to check what VDR stores for each keyframe.
+- Reading the server source (`dvbplayer.c`, plugin `frontend_svr.c`) settled questions that
+  measurements alone could not.

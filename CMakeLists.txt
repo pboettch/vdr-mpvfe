@@ -92,6 +92,9 @@ endif()
 # ---------------------------------------------------------------- tests
 if(VDRFE_BUILD_TESTS)
   enable_testing()
+  # offline trick play retiming check (see tools/retime_file.cpp)
+  add_executable(vdrfe_retime_file tools/retime_file.cpp)
+  target_link_libraries(vdrfe_retime_file PRIVATE vdrfe_core)
   add_executable(vdrfe_tests
     tests/test_main.cpp
     tests/test_rle.cpp
