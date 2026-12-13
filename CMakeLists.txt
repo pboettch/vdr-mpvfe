@@ -34,6 +34,8 @@ add_library(vdrfe_core STATIC
   src/core/osd_compositor.cpp
   src/core/stream_parsers.cpp
   src/core/ts_psi.cpp
+  src/core/ts_retime.cpp
+  src/core/h264_renumber.cpp
   src/core/keymap.cpp
   src/core/session.cpp
 )
@@ -98,6 +100,8 @@ if(VDRFE_BUILD_TESTS)
     tests/test_ts_psi.cpp
     tests/test_keymap.cpp
     tests/test_session.cpp
+    tests/test_retime.cpp
+    tests/test_h264_renumber.cpp
     tests/test_stream_buffer.cpp
     src/app/stream_buffer.cpp
   )

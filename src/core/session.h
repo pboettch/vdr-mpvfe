@@ -9,6 +9,7 @@
 #include "osd_compositor.h"
 #include "stream_parsers.h"
 #include "ts_psi.h"
+#include "ts_retime.h"
 
 #include <cstdint>
 #include <functional>
@@ -34,8 +35,11 @@ public:
   virtual bool write(uint64_t gen, const uint8_t *data, size_t len) = 0;
 
   // Playback speed control. speed: 0 = paused, 1 = normal, 0.5 = slow,
-  // 4 = fast. `trick` is set for I-frame-only / no-audio trick modes.
-  virtual void set_playback(double speed, bool trick, bool backwards) = 0;
+  // 4 = fast. `trick` is set for trick modes (no audio output).
+  // `iframes`: the stream carries only I-frames, without audio, with
+  // timestamps rewritten by the session; play it at `speed` with audio
+  // tracks disabled.
+  virtual void set_playback(double speed, bool trick, bool iframes) = 0;
   virtual void set_still(bool still) = 0;
   virtual void set_live(bool live) = 0;
   virtual void set_volume(int percent) = 0;
@@ -95,6 +99,8 @@ private:
   void log(int level, const std::string &m) const;
   void discard(uint64_t index);
   void apply_trick_speed(int speed, bool backwards);
+  void restart_locked();
+  int64_t current_stc();
 
   IPlayer &player_;
   SendFn   send_;
@@ -108,6 +114,7 @@ private:
   bool     ts_mode_       = false;
   bool     need_psi_      = false;  // insert cached PAT/PMT before next data
   TsPsiCache psi_;
+  TsRetimer  retime_;             // I-frame trick mode timestamps
   int      audio_pid_     = -1;
   Stats    stats_;
 

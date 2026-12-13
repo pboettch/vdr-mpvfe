@@ -29,6 +29,7 @@ struct Options {
   std::string osd_dump;        // write composed OSD as PPM/PAM files here
   std::string script_keys;     // comma separated mpv key names to "press"
   double      exit_after = 0;  // seconds, 0 = run until closed
+  std::string stream_dump;     // write the stream of every generation here
   std::string screenshot;      // window screenshot (video + OSD) ...
   double      screenshot_at = 0;  // ... taken after this many seconds
 };

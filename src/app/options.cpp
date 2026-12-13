@@ -145,6 +145,8 @@ int parse_options(int argc, char **argv, Options &o)
       o.osd_dump = v;
     } else if (take_value(a, "--script-keys", nullptr, i, argc, argv, v)) {
       o.script_keys = v;
+    } else if (take_value(a, "--stream-dump", nullptr, i, argc, argv, v)) {
+      o.stream_dump = v;
     } else if (take_value(a, "--screenshot", nullptr, i, argc, argv, v)) {
       // SECONDS:FILE
       size_t c = v.find(':');

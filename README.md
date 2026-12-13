@@ -20,8 +20,9 @@ Works against VDR 2.6 / xineliboutput 2.3 (TCP transport):
   the video
 * keyboard: vdr-sxfe compatible (`XKeySym` remote, existing `remote.conf`
   entries keep working) or direct VDR key names
-* pause/play, audio track changes, channel switching (~0.2 s plus the wait
-  for the next keyframe)
+* pause/play, fast forward and fast rewind with picture (keyframe trick
+  play), audio track changes, channel switching (~0.2 s plus the wait for
+  the next keyframe)
 * automatic reconnect, server discovery on the LAN
 * Linux (Wayland, X11) and Windows builds
 
@@ -30,8 +31,11 @@ Not yet supported:
 * the xineliboutput media player (`PLAYFILE`: playing files/DVDs through
   the server), picture-in-picture, screenshots for VDR (`GRAB`)
 * UDP/RTP transports (TCP only)
-* fast forward/rewind are implemented but not yet verified against a real
-  VDR
+
+Known server-side limitation: with VDR 2.6.9 and xineliboutput 2.3, replay
+continues where fast forward/rewind was *started* when you press Play,
+although the frontend reports the position it reached. `vdr-sxfe` behaves
+the same way.
 
 ## Building
 
@@ -165,6 +169,7 @@ build/vdr-mpvfe 127.0.0.1         # m = menu, PgUp/PgDn = channels, p = pause
 Test aids in the client: `--osd-dump DIR` writes every composed OSD as PPM,
 `--script-keys "m,DOWN,sleep:500,ENTER"` presses keys,
 `--screenshot SECONDS:FILE` saves a window screenshot (video + OSD),
+`--stream-dump DIR` writes the stream as handed to mpv (one file per flush),
 `--exit-after SECONDS`.
 
 Sanitizer build: `cmake -S . -B build-asan -DVDRFE_SANITIZE=ON`.

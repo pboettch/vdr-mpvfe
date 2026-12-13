@@ -119,6 +119,28 @@ does not use it.
 | `CONFIG END` | end of the configuration block |
 | `AUDIOCOMPRESSION`, `AUDIOSURROUND`, `SPEAKERS`, `EQUALIZER`, `POST`, `OVERSCAN`, `VIDEO_PROPERTIES`, `SCR`, `HDMODE`, `CLEAR`, `MASTER`, `AUDIOSTREAM`, `SPUSTREAM`, `SUBSTREAM`, ... | xine specific settings, ignored by vdr-mpvfe |
 
+## Trick play
+
+Fast forward and fast rewind arrive as `TRICKSPEED -n Backwards` (the plugin
+sets `Backwards` after every flush, also for fast forward) and mean: only
+I-frames follow, without audio, in display order of the trick direction.
+Their PTS jump forward or run backwards. The xine client ignored them and
+showed every picture for 12 frame durations / n. vdr-mpvfe does the same
+with a timestamp-driven player:
+
+* video PES timestamps are rewritten onto an even timeline (`TsRetimer`),
+  and `GETSTC` answers with the original PTS of the picture on screen, so
+  VDR's progress display follows;
+* for H.264, `frame_num` and `pic_order_cnt_lsb` are renumbered in the
+  slice headers (`H264Renumber`): when rewinding, the pictures would
+  otherwise count backwards and the decoder drops every one of them as
+  "out of order";
+* audio tracks are disabled while it lasts.
+
+`TRICKSPEED n` (n > 1) without `Backwards` is slow motion of the complete
+stream, `TRICKSPEED -n` without `Backwards` fast play of the complete
+stream.
+
 ## OSD commands
 
 After the line `OSDCMD\r\n` follow a header, an optional palette and optional

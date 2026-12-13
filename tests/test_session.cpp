@@ -14,7 +14,7 @@ struct FakePlayer : IPlayer {
   std::vector<uint8_t> last_prefix;
   int restarts = 0;
   double speed = 1;
-  bool trick = false, backwards = false, still = false, live = false, deint = false;
+  bool trick = false, iframes = false, still = false, live = false, deint = false;
   int volume = -1, delay = 0, audio_pid = -1, osd_changes = 0, drain_result = 0;
   int64_t stc_value = 900000;
 
@@ -31,7 +31,7 @@ struct FakePlayer : IPlayer {
       data.insert(data.end(), d, d + n);
     return true;
   }
-  void set_playback(double s, bool t, bool b) override { speed = s; trick = t; backwards = b; }
+  void set_playback(double s, bool t, bool i) override { speed = s; trick = t; iframes = i; }
   void set_still(bool s) override { still = s; }
   void set_live(bool l) override { live = l; }
   void set_volume(int v) override { volume = v; }
@@ -72,7 +72,68 @@ std::vector<uint8_t> ts_packets(int n, uint8_t fill)
   return v;
 }
 
+// PAT (program 1 -> PMT pid 0x84) + PMT with H.264 video on pid 0x100
+std::vector<uint8_t> psi_header()
+{
+  std::vector<uint8_t> pat(188, 0xff), pmt(188, 0xff);
+  const uint8_t pat_h[] = {0x47, 0x40, 0x00, 0x10, 0x00, 0x00, 0xb0, 0x0d, 0x00, 0x01, 0xc1,
+                           0x00, 0x00, 0x00, 0x01, 0xe0, 0x84, 0, 0, 0, 0};
+  const uint8_t pmt_h[] = {0x47, 0x40, 0x84, 0x10, 0x00, 0x02, 0xb0, 0x12, 0x00, 0x01, 0xc1,
+                           0x00, 0x00, 0xe1, 0x00, 0xf0, 0x00, 0x1b, 0xe1, 0x00, 0xf0, 0x00,
+                           0, 0, 0, 0};
+  std::copy(std::begin(pat_h), std::end(pat_h), pat.begin());
+  std::copy(std::begin(pmt_h), std::end(pmt_h), pmt.begin());
+  pat.insert(pat.end(), pmt.begin(), pmt.end());
+  return pat;
+}
+
+// TS packet starting a video PES (pid 0x100) with PTS only
+std::vector<uint8_t> video_pes(int64_t pts)
+{
+  std::vector<uint8_t> p(188, 0xff);
+  const uint8_t h[] = {0x47, 0x41, 0x00, 0x10, 0, 0, 1, 0xe0, 0, 0, 0x80, 0x80, 5};
+  std::copy(std::begin(h), std::end(h), p.begin());
+  TsRetimer::write_ts(&p[13], 2, pts);
+  return p;
+}
+
 } // namespace
+
+TEST(session_iframe_trick_mode_retimes_and_reports_real_stc)
+{
+  Fixture f;
+  f.frame(0, psi_header());
+  f.s.handle_line("DISCARD 376 0");
+  f.s.handle_line("TRICKSPEED -12 Backwards");
+  CHECK(f.player.iframes && f.player.trick);
+  CHECK_EQ(f.player.speed, 1.0);
+  // fast rewind: I-frames 2 s apart, running backwards
+  uint64_t pos = 376;
+  for (int i = 0; i < 3; i++) {
+    f.frame(pos, video_pes(900000 - i * 180000));
+    pos += 188;
+  }
+  // after the re-sent PAT/PMT come the 3 retimed pictures, 40 ms apart
+  CHECK_EQ(f.player.data.size(), size_t(376 + 3 * 188));
+  for (int i = 0; i < 3; i++)
+    CHECK_EQ(TsRetimer::read_ts(&f.player.data[376 + 188 * size_t(i) + 13]), 900000 + i * 3600);
+  // player shows the second picture -> VDR gets its real position
+  f.player.stc_value = 900000 + 3600 + 100;
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 720000"));
+  // back to play: timeline still used until the flush, then raw STC
+  f.s.handle_line("TRICKSPEED 1");
+  CHECK(!f.player.iframes);
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 720000"));
+  f.s.handle_line("DISCARD 2000 0");
+  f.player.stc_value = 123;
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 123"));
+  // normal play data is not touched
+  f.frame(2000, video_pes(555555));
+  CHECK_EQ(TsRetimer::read_ts(&f.player.data[376 + 13]), 555555);
+}
 
 TEST(session_config_and_settings)
 {
@@ -102,8 +163,8 @@ TEST(session_trickspeed_mapping)
   f.s.handle_line("TRICKSPEED -8");
   CHECK_EQ(f.player.speed, 8.0);
   CHECK(f.player.trick);
-  f.s.handle_line("TRICKSPEED 2 Backwards");
-  CHECK(f.player.trick && f.player.backwards);
+  f.s.handle_line("TRICKSPEED 2 Backwards");  // no PMT known: no retiming
+  CHECK(f.player.trick && !f.player.iframes);
   f.s.handle_line("TRICKSPEED 1");
   CHECK_EQ(f.player.speed, 1.0);
   CHECK(!f.player.trick);

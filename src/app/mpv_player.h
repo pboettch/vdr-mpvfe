@@ -11,6 +11,7 @@
 #include "stream_buffer.h"
 
 #include <atomic>
+#include <cstdio>
 #include <chrono>
 #include <functional>
 #include <mutex>
@@ -47,7 +48,7 @@ public:
   // --- IPlayer
   uint64_t restart_stream(const std::vector<uint8_t> &prefix) override;
   bool     write(uint64_t gen, const uint8_t *data, size_t len) override;
-  void     set_playback(double speed, bool trick, bool backwards) override;
+  void     set_playback(double speed, bool trick, bool iframes) override;
   void     set_still(bool still) override;
   void     set_live(bool live) override;
   void     set_volume(int percent) override;
@@ -70,6 +71,7 @@ private:
   void apply_audio_pid();
   void apply_mute();
   void live_sync_tick();
+  void log_status();
   void run_script_keys();
   void set_flag(const char *name, bool v);
   void set_double(const char *name, double v);
@@ -87,6 +89,7 @@ private:
   std::mutex state_mutex_;
   double speed_ = 1.0;
   bool   trick_ = false;
+  std::atomic<bool> iframes_{false};  // I-frame trick play, audio off
   bool   live_  = false;
   bool   volume_mute_ = false;
   double sync_speed_ = 1.0;  // live drift compensation
@@ -98,6 +101,9 @@ private:
   bool overlay_scaling_ = true;  // overlay-add supports dw/dh
   int  osd_dump_count_ = 0;
   bool screenshot_done_ = false;
+  std::mutex dump_mutex_;          // --stream-dump
+  FILE      *dump_file_ = nullptr;
+  uint64_t   dump_gen_  = 0;
 
   // byte rate estimate for live sync
   std::chrono::steady_clock::time_point rate_t0_;

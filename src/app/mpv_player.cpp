@@ -213,6 +213,7 @@ void MpvPlayer::run()
 {
   auto start = std::chrono::steady_clock::now();
   auto next_tick = start;
+  auto next_status = start;
   std::thread keys_thread;
   if (!opts_.script_keys.empty())
     keys_thread = std::thread([this] { run_script_keys(); });
@@ -270,6 +271,10 @@ void MpvPlayer::run()
       if (on_tick)
         on_tick();
     }
+    if (opts_.verbose >= 2 && now >= next_status) {
+      next_status = now + std::chrono::seconds(1);
+      log_status();
+    }
     if (!opts_.screenshot.empty() && !screenshot_done_ &&
         std::chrono::duration<double>(now - start).count() > opts_.screenshot_at) {
       screenshot_done_ = true;
@@ -307,6 +312,16 @@ void MpvPlayer::run_script_keys()
 uint64_t MpvPlayer::restart_stream(const std::vector<uint8_t> &prefix)
 {
   uint64_t gen = buffer_.restart(prefix);
+  if (!opts_.stream_dump.empty()) {
+    std::lock_guard<std::mutex> lk(dump_mutex_);
+    if (dump_file_)
+      std::fclose(dump_file_);
+    std::string fn = opts_.stream_dump + "/gen-" + std::to_string(gen) + ".ts";
+    dump_file_ = std::fopen(fn.c_str(), "wb");
+    dump_gen_  = gen;
+    if (dump_file_ && !prefix.empty())
+      std::fwrite(prefix.data(), 1, prefix.size(), dump_file_);
+  }
   std::string url = "vdrfe://" + std::to_string(gen);
   const char *cmd[] = {"loadfile", url.c_str(), "replace", nullptr};
   if (mpv_)
@@ -318,6 +333,11 @@ uint64_t MpvPlayer::restart_stream(const std::vector<uint8_t> &prefix)
 bool MpvPlayer::write(uint64_t gen, const uint8_t *data, size_t len)
 {
   bytes_in_ += len;
+  if (!opts_.stream_dump.empty()) {
+    std::lock_guard<std::mutex> lk(dump_mutex_);
+    if (dump_file_ && gen == dump_gen_)
+      std::fwrite(data, 1, len, dump_file_);
+  }
   return buffer_.write(gen, data, len);
 }
 
@@ -338,11 +358,25 @@ void MpvPlayer::apply_mute()
   set_flag("mute", volume_mute_ || trick_ || speed_ != 1.0);
 }
 
-void MpvPlayer::set_playback(double speed, bool trick, bool backwards)
+void MpvPlayer::set_playback(double speed, bool trick, bool iframes)
 {
   std::lock_guard<std::mutex> lk(state_mutex_);
   speed_ = speed;
   trick_ = trick;
+  if (iframes != iframes_.load()) {
+    iframes_ = iframes;
+    if (iframes) {
+      // no audio in I-frame trick play; a selected audio track would make
+      // mpv wait for audio data forever
+      const char *no = "no";
+      mpv_set_property_async(mpv_, 0, "aid", MPV_FORMAT_STRING, &no);
+    } else {
+      const char *autosel = "auto";
+      mpv_set_property_async(mpv_, 0, "aid", MPV_FORMAT_STRING, &autosel);
+      apid_dirty_ = true;
+      mpv_wakeup(mpv_);
+    }
+  }
   if (speed <= 0) {
     set_flag("pause", true);
   } else {
@@ -352,7 +386,7 @@ void MpvPlayer::set_playback(double speed, bool trick, bool backwards)
   }
   apply_mute();
   log(2, "playback speed " + std::to_string(speed) + (trick ? " (trick)" : "") +
-             (backwards ? " backwards" : ""));
+             (iframes ? " I-frames" : ""));
 }
 
 void MpvPlayer::set_still(bool still)
@@ -398,7 +432,7 @@ void MpvPlayer::set_audio_pid(int pid)
 void MpvPlayer::apply_audio_pid()
 {
   int pid = pending_apid_;
-  if (pid < 0)
+  if (pid < 0 || iframes_)
     return;
   mpv_node list;
   if (mpv_get_property(mpv_, "track-list", MPV_FORMAT_NODE, &list) < 0)
@@ -470,6 +504,23 @@ void MpvPlayer::osd_changed()
   osd_dirty_ = true;
   if (mpv_)
     mpv_wakeup(mpv_);
+}
+
+void MpvPlayer::log_status()
+{
+  double pos = -1, speed = 0, cache = -1;
+  int    paused = 0;
+  int64_t drops = 0;
+  mpv_get_property(mpv_, "time-pos", MPV_FORMAT_DOUBLE, &pos);
+  mpv_get_property(mpv_, "speed", MPV_FORMAT_DOUBLE, &speed);
+  mpv_get_property(mpv_, "pause", MPV_FORMAT_FLAG, &paused);
+  mpv_get_property(mpv_, "demuxer-cache-duration", MPV_FORMAT_DOUBLE, &cache);
+  mpv_get_property(mpv_, "frame-drop-count", MPV_FORMAT_INT64, &drops);
+  char b[200];
+  std::snprintf(b, sizeof b, "status: pos %.2f speed %.3f%s cache %.2fs buffer %zu KiB drops %lld",
+                pos, speed, paused ? " paused" : "", cache, buffer_.size() / 1024,
+                static_cast<long long>(drops));
+  log(2, b);
 }
 
 void MpvPlayer::live_sync_tick()

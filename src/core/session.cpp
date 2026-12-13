@@ -12,6 +12,9 @@ namespace vdrfe {
 
 namespace {
 
+// how long one I-frame stands for in trick play: 12 frames at 25 fps
+constexpr int64_t kIFrameShow = 12 * 3600;
+
 bool starts_with(const std::string &s, const char *prefix)
 {
   return s.compare(0, std::strlen(prefix), prefix) == 0;
@@ -47,7 +50,8 @@ void Session::reset()
     need_psi_       = false;
     audio_pid_      = -1;
     psi_.clear();
-    gen_ = player_.restart_stream({});
+    retime_.stop();
+    restart_locked();
   }
   {
     std::lock_guard<std::mutex> lk(osd_mutex_);
@@ -70,8 +74,26 @@ void Session::discard(uint64_t index)
   }
   discard_index_ = index;
   stats_.discards++;
+  restart_locked();
+}
+
+void Session::restart_locked()
+{
   gen_      = player_.restart_stream({});
   need_psi_ = ts_mode_;
+  retime_.reset_timeline();
+}
+
+int64_t Session::current_stc()
+{
+  int64_t stc = player_.stc();
+  std::lock_guard<std::mutex> lk(mutex_);
+  if (stc >= 0 && retime_.has_timeline()) {
+    int64_t o = retime_.original_for(stc);
+    if (o >= 0)
+      stc = o;
+  }
+  return stc;
 }
 
 void Session::apply_trick_speed(int speed, bool backwards)
@@ -92,7 +114,37 @@ void Session::apply_trick_speed(int speed, bool backwards)
     s     = -speed;
     trick = true;
   }
-  player_.set_playback(s, trick, backwards);
+  // "Backwards" marks I-frame-only trick play (xineliboutput sends it for
+  // fast forward too, after a flush): the timestamps are meaningless and
+  // get rewritten; every picture is shown 12 frames / speed (as xine did).
+  bool iframes = false;
+  if (backwards && speed != 0 && speed != 1 && speed != -1) {
+    int vpid = -1;
+    bool h264 = false;
+    std::lock_guard<std::mutex> lk(mutex_);
+    for (const auto &es : psi_.streams())
+      if (es.is_video()) {
+        vpid = es.pid;
+        h264 = es.stream_type == 0x1b;
+        break;
+      }
+    if (vpid >= 0 && ts_mode_) {
+      int64_t interval = speed < 0 ? kIFrameShow / -speed : kIFrameShow * speed;
+      retime_.start(vpid, interval, h264);
+      iframes = true;
+      s       = 1;
+    } else {
+      log(2, "I-frame trick mode without known video PID");
+    }
+  } else if (speed != 0) {
+    // keep the timeline until the next flush: GETSTC still needs it
+    std::lock_guard<std::mutex> lk(mutex_);
+    retime_.stop();
+  } else {
+    std::lock_guard<std::mutex> lk(mutex_);
+    iframes = retime_.active();  // paused in trick mode
+  }
+  player_.set_playback(s, trick, iframes);
 }
 
 void Session::handle_line(const std::string &line)
@@ -111,8 +163,7 @@ void Session::handle_line(const std::string &line)
       std::lock_guard<std::mutex> lk(mutex_);
       curpos_        = u1;
       discard_index_ = u1;
-      gen_      = player_.restart_stream({});
-      need_psi_ = ts_mode_;
+      restart_locked();
     }
 
   } else if (starts_with(line, "TOKEN ")) {
@@ -122,7 +173,7 @@ void Session::handle_line(const std::string &line)
     send_("RESULT " + std::to_string(token_) + " 1");
 
   } else if (starts_with(line, "GETSTC")) {
-    send_("STC " + std::to_string(player_.stc()));
+    send_("STC " + std::to_string(current_stc()));
 
   } else if (starts_with(line, "FLUSH ")) {
     int timeout = 0, frame = 0;
@@ -179,8 +230,7 @@ void Session::handle_line(const std::string &line)
   } else if (starts_with(line, "BLANK")) {
     // sent in-band right after DISCARD when the picture should go black
     std::lock_guard<std::mutex> lk(mutex_);
-    gen_      = player_.restart_stream({});
-    need_psi_ = ts_mode_;
+    restart_locked();
 
   } else if (starts_with(line, "CONFIG END")) {
     config_done_ = true;
@@ -285,6 +335,15 @@ void Session::handle_frame(DataFrame &&f)
     }
     if (ts_mode_) {
       psi_.feed(f.payload.data(), f.payload.size());
+      if (retime_.active()) {
+        size_t before = retime_.pictures();
+        retime_.process(f.payload.data(), f.payload.size());
+        if (retime_.pictures() != before) {
+          auto pic = retime_.last_picture();
+          log(3, "trick picture " + std::to_string(retime_.pictures()) + ": pts " +
+                     std::to_string(pic.second) + " -> " + std::to_string(pic.first));
+        }
+      }
       int apid = psi_.active_audio_pid();
       if (apid != audio_pid_) {
         audio_pid_ = apid;
