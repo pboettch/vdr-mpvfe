@@ -389,3 +389,46 @@ TEST(session_tight_stc_polling_reports_newest_trick_picture)
     f.s.handle_line("GETSTC");
   CHECK_EQ(f.sent.back(), std::string("STC 900000"));
 }
+
+TEST(session_pushes_stc_while_server_polls)
+{
+  // Each GETSTC costs VDR a round trip; while it polls, the position is
+  // sent unasked so that the next request is answered at once.
+  Fixture f;
+  int woken = 0;
+  f.s.on_stc_poll = [&] { woken++; };
+  auto now = std::chrono::steady_clock::now();
+  CHECK(f.s.stc_push_line(now).empty());  // nothing asked: nothing pushed
+  f.player.stc_value = 123456;
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 123456"));
+  CHECK_EQ(woken, 1);
+  now = std::chrono::steady_clock::now();
+  f.player.stc_value = 124356;  // the picture moved on
+  CHECK_EQ(f.s.stc_push_line(now), std::string("STC 124356"));
+  CHECK_EQ(f.s.stc_push_line(now + std::chrono::milliseconds(Session::kStcPushWindowMs - 50)),
+           std::string("STC 124356"));
+  CHECK(f.s.stc_push_line(now + std::chrono::milliseconds(Session::kStcPushWindowMs + 50))
+            .empty());
+  CHECK_EQ(f.s.stats().stc_polls, uint64_t(1));
+  CHECK_EQ(f.s.stats().stc_pushes, uint64_t(2));
+}
+
+TEST(session_pushed_stc_reports_newest_trick_picture_in_tight_loop)
+{
+  Fixture f;
+  f.frame(0, psi_header());
+  f.s.handle_line("DISCARD 376 0");
+  f.s.handle_line("TRICKSPEED -12 Backwards");
+  uint64_t pos = 376;
+  for (int i = 0; i < 3; i++) {
+    f.frame(pos, video_pes(900000 - i * 180000));
+    pos += 188;
+  }
+  f.player.stc_value = 900000;
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.s.stc_push_line(), std::string("STC 900000"));
+  for (int i = 0; i < 10; i++)
+    f.s.handle_line("GETSTC");
+  CHECK_EQ(f.s.stc_push_line(), std::string("STC 540000"));
+}

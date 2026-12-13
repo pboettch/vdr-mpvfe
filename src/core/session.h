@@ -98,6 +98,7 @@ public:
 
   struct Stats {
     uint64_t frames = 0, bytes = 0, dropped = 0, discards = 0, osd_cmds = 0;
+    uint64_t stc_polls = 0, stc_pushes = 0;
   };
   // Call regularly (every ~200 ms). In I-frame trick play, ends the
   // player's stream when the server has sent nothing for kTrickIdleMs:
@@ -106,6 +107,21 @@ public:
   // VDR waits for the frontend to report the last picture (lessons.md).
   void tick(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
   static constexpr int kTrickIdleMs = 500;
+
+  // Position pushing: each GETSTC costs VDR's replay thread a network round
+  // trip, and at the start/end of a recording or before the last cut mark
+  // (VDR 2.8) it asks on every turn of its loop, which over a slow link
+  // throttles replay. The plugin takes any "STC" line as the answer to the
+  // pending request, so while the server polls, the client sends its
+  // position unasked every kStcPushMs, for kStcPushWindowMs after the last
+  // GETSTC: each request is then answered within a few ms (lessons.md).
+  // Returns the line to send now, empty when no push is due.
+  std::string stc_push_line(std::chrono::steady_clock::time_point now =
+                                std::chrono::steady_clock::now());
+  static constexpr int kStcPushMs       = 3;
+  static constexpr int kStcPushWindowMs = 250;
+  // Called after each GETSTC answered (wakes the pushing thread).
+  std::function<void()> on_stc_poll;
 
   Stats stats() const
   {
@@ -148,6 +164,8 @@ private:
   std::array<std::chrono::steady_clock::time_point, kTightPolls> stc_polls_{};
   size_t     stc_poll_count_ = 0;
   uint64_t   tight_logged_gen_ = UINT64_MAX;
+  bool       tight_ = false;  // last GETSTC came in a tight loop
+  std::chrono::steady_clock::time_point push_until_{};
   int      audio_pid_     = -1;
   Stats    stats_;
 

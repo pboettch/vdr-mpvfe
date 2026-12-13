@@ -149,6 +149,13 @@ point) at the frame closest to it. After any flush vdr-mpvfe keeps
 answering with the last position until the next picture is on screen
 (mpv's position is 0 until then, which would send VDR to the start).
 
+The plugin does not match replies to requests: `GetSTC` clears its
+future, sends `GETSTC` and waits (300 ms) for the next `STC` line from any
+frontend. An `STC` line sent unasked is accepted silently. While the
+server polls, vdr-mpvfe sends `STC` every 3 ms for 250 ms after each
+`GETSTC`, so a request is answered within a few milliseconds instead of a
+network round trip.
+
 `TRICKSPEED n` (n > 1) without `Backwards` is slow motion of the complete
 stream, `TRICKSPEED -n` without `Backwards` fast play of the complete
 stream.

@@ -147,15 +147,52 @@ int main(int argc, char **argv)
     conn.close();
   });
 
+  // Answers GETSTC ahead of time while the server polls (Session::stc_push_line)
+  std::mutex push_mutex;
+  std::condition_variable push_cv;
+  bool push_wake = false;
+  session.on_stc_poll = [&] {
+    {
+      std::lock_guard<std::mutex> lk(push_mutex);
+      push_wake = true;
+    }
+    push_cv.notify_one();
+  };
+  std::thread pusher([&] {
+    std::unique_lock<std::mutex> lk(push_mutex);
+    while (!stop) {
+      push_cv.wait(lk, [&] { return push_wake || stop.load(); });
+      push_wake = false;
+      while (!stop) {
+        std::string line = session.stc_push_line();
+        if (line.empty())
+          break;
+        lk.unlock();
+        if (conn.alive())
+          conn.send_line(line, true);
+        lk.lock();
+        push_cv.wait_for(lk, std::chrono::milliseconds(Session::kStcPushMs),
+                         [&] { return stop.load(); });
+      }
+    }
+  });
+
   player.run();
 
   stop = true;
   stop_cv.notify_all();
+  {
+    std::lock_guard<std::mutex> lk(push_mutex);
+    push_cv.notify_all();
+  }
+  pusher.join();
   player.buffer().close();  // unblocks a data thread waiting for buffer space
   supervisor.join();
   auto st = session.stats();
   log_msg(2, "stats: frames " + std::to_string(st.frames) + ", bytes " + std::to_string(st.bytes) +
                  ", dropped " + std::to_string(st.dropped) + ", discards " +
-                 std::to_string(st.discards) + ", osd " + std::to_string(st.osd_cmds));
+                 std::to_string(st.discards) + ", osd " + std::to_string(st.osd_cmds) +
+                 ", GETSTC " + std::to_string(st.stc_polls) + ", STC pushed " +
+                 std::to_string(st.stc_pushes));
   return exit_code;
 }

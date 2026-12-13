@@ -45,6 +45,23 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   Keys react late while it polls. Outside these loops GETSTC comes rarely (none at all during
   plain replay or trick play without the progress display). Test resume behaviour in the
   middle of a recording (`PLAY <n> 0:20:00`), and the start/end separately.
+- **VDR 2.8 asks for the STC once per frame before the last cut mark** (2.8.4 `dvbplayer.c`,
+  with "Pause at last mark" or "Skip edited parts" on): when the frame at the last mark is
+  *read*, `EndPts` is set, and until `PtsDiff(DeviceGetSTC(), EndPts) <= 0` every turn of the
+  player loop (one frame played) calls `DeviceGetSTC()`. The read-ahead buffer holds seconds
+  of video, so that is several seconds of replay paced by GETSTC round trips. Over a remote
+  link (WireGuard, DSL, WLAN; vdr-portal.de thread 137590, 2026-11) replay stalled at the
+  same place of a cut recording each time. That user's server patch caches the STC for
+  100 ms in `cXinelibServer::GetSTC`. With a stock plugin the client gets the same effect by
+  sending `STC` lines unasked while the server polls (the plugin takes the next `STC` line
+  after its request, docs/protocol.md): in the mock with a 40 ms round trip, replay ran at
+  35 % of real time without that and at 97 % with it. VDR 2.6.9 has no `EndPts` (it stops
+  reading at the last mark and polls only once the buffer is empty), so the stall cannot be
+  reproduced that way on a 2.6 server. 2.6 polls on every turn at the end of a recording file
+  in normal play (`eof` is set when reading ends, the buffer still plays): the same pattern,
+  not measured yet. Other 2.8 changes: `FindIndex` ignores STC 0 outside still
+  mode, and the end/start loop also asks `DeviceDrain()`. Sources: sources.debian.org has
+  2.8.4 (git.tvdr.de needs JavaScript).
 - **The pictures VDR still has buffered then trickle out** (an H.264 HD recording,
   2026-12-13): VDR reads ahead into a 2.5 MB ring buffer (`PLAYERBUFSIZE`), about 18 HD
   I-frames of 160-250 KB. The 48 pictures before the end of the read came within 0.6 s; once
@@ -144,7 +161,9 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
 - **The mock must reproduce the server behaviour the client depends on**: DISCARD before
   TRICKSPEED, video-only I-frames, trick play starting and resuming at the keyframe nearest to
   the client's STC, position polling during trick play and for a while after Play, the trickle
-  of buffered pictures at the start of a recording. A mock that started trick play at its send
+  of buffered pictures at the start of a recording, the per-frame polling before the last cut
+  mark (`--last-mark`, VDR 2.8). `--rtt-ms` makes every control line take effect late, like a
+  slow link: each GETSTC then costs a round trip, lines in flight still follow closely. A mock that started trick play at its send
   position made a correct client fail; a mock that stopped sending at the first frame made a
   fix pass that never triggered on the real VDR.
 - **Stale generated media hides changes**: the integration test regenerates media when

@@ -45,14 +45,14 @@ def fail(msg):
     sys.exit(1)
 
 
-def start_mock(media, work, name):
+def start_mock(media, work, name, extra=()):
     """Start a mock server; returns (process, port, event log path)."""
     port_file = os.path.join(work, name + ".port")
     mock_log = os.path.join(work, name + ".log")
     mock = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "mockvdr.py"),
                              os.path.join(media, "hd.ts"), os.path.join(media, "sd.ts"),
                              "--port", "0", "--port-file", port_file, "--log", mock_log,
-                             "--quiet"], stderr=subprocess.DEVNULL)
+                             "--quiet"] + list(extra), stderr=subprocess.DEVNULL)
     for _ in range(100):
         if os.path.exists(port_file) and open(port_file).read().strip():
             return mock, open(port_file).read().strip(), mock_log
@@ -102,6 +102,42 @@ def check_rewind_to_start(client, media, work):
         fail("rewind to start: VDR played on only after %.1f s" % waited)
     print("rewind to start: played on after %.2f s (%s) at keyframe %s, resumed at pts %s" %
           (waited, p["reason"], p["idx"], resume[0]["pts"] if resume else None))
+
+
+def check_last_mark_slow_link(client, media, work):
+    """VDR 2.8 with "Pause at last mark" asks for the position once per frame
+    from reading the last mark's frame until it is shown. Over a link with
+    40 ms round trip time that halves the replay speed, unless the client
+    answers ahead of time (vdr-portal.de thread 137590, 2026-11)."""
+    mock, port, mock_log = start_mock(media, work, "last-mark",
+                                      ["--rtt-ms", "40", "--last-mark", "12"])
+    try:
+        global CLIENT_LOG
+        CLIENT_LOG = os.path.join(work, "last-mark-client.log")
+        with open(CLIENT_LOG, "w") as log:
+            rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
+                                  "-vv", "--no-reconnect", "--exit-after", "24"]
+                                 + os.environ.get("VDRFE_ARGS", "").split(),
+                                 stdout=log, stderr=subprocess.STDOUT, timeout=60)
+    finally:
+        mock.terminate()
+        mock.wait()
+    if rc != 0:
+        fail("last mark: client exit code %d" % rc)
+    events = [json.loads(l) for l in open(mock_log)]
+    armed = [e for e in events if e["ev"] == "mark_armed"]
+    pause = [e for e in events if e["ev"] == "last_mark_pause"]
+    if not armed:
+        fail("last mark: the mark was never read")
+    if not pause:
+        fail("last mark: replay never reached the mark")
+    p = pause[0]
+    if p["rate"] < 0.85:
+        fail("last mark: replay ran at %.0f %% of real time while VDR polled the position "
+             "(%d polls in %.1f s for %.1f s of video)" %
+             (100 * p["rate"], p["polls"], p["elapsed"], armed[0]["media_s"]))
+    print("last mark over a 40 ms link: %.1f s of video in %.1f s, %d polls, %.0f %% speed" %
+          (armed[0]["media_s"], p["elapsed"], p["polls"], 100 * p["rate"]))
 
 
 def check_escape(client, media, work, hotkeys):
@@ -293,6 +329,7 @@ def main():
         fail("errors in client log: %s" % errors[:3])
     # --- Escape
     check_rewind_to_start(client, media, work)
+    check_last_mark_slow_link(client, media, work)
     check_escape(client, media, work, hotkeys=True)
     check_escape(client, media, work, hotkeys=False)
 

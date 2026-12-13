@@ -51,6 +51,7 @@ void Session::reset()
     need_psi_       = false;
     player_pes_     = false;
     last_stc_       = -1;
+    push_until_     = {};
     player_.set_stream_format(false);
     audio_pid_      = -1;
     psi_.clear();
@@ -87,6 +88,19 @@ void Session::restart_locked()
   need_psi_       = true;   // if the new data is TS (decided on arrival)
   stream_started_ = false;  // live TV is TS, old recordings PES: check again
   retime_.reset_timeline();
+}
+
+std::string Session::stc_push_line(std::chrono::steady_clock::time_point now)
+{
+  bool tight;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (now >= push_until_)
+      return {};
+    tight = tight_;
+    stats_.stc_pushes++;
+  }
+  return "STC " + std::to_string(current_stc(tight));
 }
 
 bool Session::note_stc_poll(std::chrono::steady_clock::time_point now)
@@ -220,7 +234,17 @@ void Session::handle_line(const std::string &line)
     send_("RESULT " + std::to_string(token_) + " 1");
 
   } else if (starts_with(line, "GETSTC")) {
-    send_("STC " + std::to_string(current_stc(note_stc_poll(std::chrono::steady_clock::now()))));
+    auto now   = std::chrono::steady_clock::now();
+    bool tight = note_stc_poll(now);
+    send_("STC " + std::to_string(current_stc(tight)));
+    {
+      std::lock_guard<std::mutex> lk(mutex_);
+      tight_      = tight;
+      push_until_ = now + std::chrono::milliseconds(kStcPushWindowMs);
+      stats_.stc_polls++;
+    }
+    if (on_stc_poll)
+      on_stc_poll();
 
   } else if (starts_with(line, "FLUSH ")) {
     int timeout = 0, frame = 0;

@@ -102,12 +102,13 @@ void Connection::start()
   data_thread_ = std::thread([this] { data_loop(); });
 }
 
-bool Connection::send_line(const std::string &line)
+bool Connection::send_line(const std::string &line, bool quiet)
 {
   std::lock_guard<std::mutex> lk(send_mutex_);
   if (!ctrl_.valid())
     return false;
-  log(3, "-> " + line);
+  if (!quiet)
+    log(3, "-> " + line);
   std::string s = line + "\r\n";
   if (!ctrl_.send_all(s.data(), s.size())) {
     fail("control channel write failed");

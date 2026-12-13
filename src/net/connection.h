@@ -30,7 +30,8 @@ public:
   void start();
 
   // Send a control line (CRLF is appended). Thread-safe.
-  bool send_line(const std::string &line);
+  // `quiet`: not traced (lines sent hundreds of times a second)
+  bool send_line(const std::string &line, bool quiet = false);
 
   // Close sockets and join the reader threads.
   void close();

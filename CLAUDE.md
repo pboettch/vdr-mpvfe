@@ -74,4 +74,7 @@ Before calling work done: unit tests, integration test and the sanitizer build a
   with the PTS VDR stores for them; `tools/retime_file.cpp` (target `vdrfe_retime_file`) runs
   `TsRetimer` offline over an I-frame trick play stream that still has its original timestamps.
 - VDR 2.6.9 / plugin sources are worth reading for server behaviour: `dvbplayer.c`
-  (`cPtsIndex`, `Empty`, `Action`), xineliboutput `frontend_svr.c`, `device.c`.
+  (`cPtsIndex`, `Empty`, `Action`), xineliboutput `frontend_svr.c`, `device.c`. VDR 2.8
+  changed `dvbplayer.c` (per-frame GETSTC before the last mark); sources.debian.org has it.
+- Mock options for server behaviour: `--rtt-ms 40` (slow link), `--last-mark S` (VDR 2.8
+  "Pause at last mark" polling).

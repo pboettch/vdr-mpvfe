@@ -21,6 +21,7 @@ Every received message is logged as a JSON line (--log) for automated tests.
 import argparse
 import json
 import os
+import queue
 import socket
 import struct
 import subprocess
@@ -41,6 +42,9 @@ GREETING = "VDR-2.6.9 xineliboutput-2.3.0 OSDSTREAM READY"
 DRIP_PICTURES = 3
 DRIP_BYTES = 188 * 8
 DRIP_PERIOD = 0.2
+
+# VDR's read-ahead in normal play (cDvbPlayer's ring buffer holds up to 2.5 MB)
+PLAYER_BUF = 1500000
 
 CONFIG_LINES = [
     "NOVIDEO 0", "LIVE 1", "TRICKSPEED -1", "VOLUME 100", "DEINTERLACE tvtime",
@@ -227,6 +231,16 @@ class MockVdr:
         self.lock = threading.RLock()
         self.pos = 0              # stream position (bytes sent on the data stream)
         self.paused = False
+        # --last-mark: VDR 2.8 with "Pause at last mark" (or "Skip edited
+        # parts"): from reading the frame at the last mark until it is on
+        # screen, the player asks for the STC on every turn of its loop
+        self.mark = None          # (pts, offset) of the mark, first channel
+        self.mark_armed = None    # (time, bytes sent) when the mark was read
+        self.mark_done = False
+        self.mark_polls = 0
+        if args.last_mark is not None:
+            kf = self.channels[0].keyframes
+            self.mark = min(kf, key=lambda k: abs(k[0] - kf[0][0] - args.last_mark * 90000))
         self.menu_open = False
         self.menu_sel = 0
         self.menu_items = ["Channel up", "Channel down", "Pause / play",
@@ -309,34 +323,37 @@ class MockVdr:
             sock.close()
 
     def control_loop(self, c, f):
-        while True:
-            line = f.readline()
-            if not line:
-                break
-            line = line.decode(errors="replace").rstrip("\r\n")
-            self.event("recv", client=c.id, line=line)
-            if line == "CONFIG":
-                for l in CONFIG_LINES:
-                    if l.startswith("LIVE"):
-                        l = "LIVE 1"
-                    if l.startswith("TRICKSPEED"):
-                        l = "TRICKSPEED %d" % (0 if self.paused else -1)
-                    c.send(l)
-                c.config_ok = True
-                self.refresh_osd(c)
-            elif line.startswith("INFO ARGBOSD"):
-                c.argb = True
-            elif line.startswith("KEY "):
-                self.on_key(line[4:].strip())
-            elif line.startswith("STC "):
-                try:
-                    self.last_stc = int(line[4:])
-                except ValueError:
-                    self.last_stc = None
-                self.event("stc", value=self.last_stc, trick=self.trick)
-                self.stc_event.set()
-            elif line == "CLOSE":
-                break
+        rtt = self.args.rtt_ms / 1000.0
+        if rtt <= 0:
+            while True:
+                line = f.readline()
+                if not line or not self.control_line(c, line):
+                    break
+        else:
+            # a slow link (WireGuard, DSL): every line takes effect `rtt` after
+            # it arrived, so each GETSTC costs a round trip; lines in flight
+            # still follow each other closely
+            q = queue.Queue()
+
+            def handler():
+                while True:
+                    t, line = q.get()
+                    if line is None:
+                        return
+                    d = t + rtt - time.monotonic()
+                    if d > 0:
+                        time.sleep(d)
+                    if not self.control_line(c, line):
+                        return
+            th = threading.Thread(target=handler, daemon=True)
+            th.start()
+            while True:
+                line = f.readline()
+                if not line:
+                    break
+                q.put((time.monotonic(), line))
+            q.put((0, None))
+            th.join()
         self.event("disconnect", client=c.id)
         with self.lock:
             self.clients.pop(c.id, None)
@@ -345,6 +362,35 @@ class MockVdr:
                 s and s.close()
             except OSError:
                 pass
+
+    def control_line(self, c, line):
+        """Handles one control line; False on CLOSE."""
+        line = line.decode(errors="replace").rstrip("\r\n")
+        if not line.startswith("STC "):
+            self.event("recv", client=c.id, line=line)
+        if line == "CONFIG":
+            for l in CONFIG_LINES:
+                if l.startswith("LIVE"):
+                    l = "LIVE 0" if self.mark else "LIVE 1"  # replay
+                if l.startswith("TRICKSPEED"):
+                    l = "TRICKSPEED %d" % (0 if self.paused else -1)
+                c.send(l)
+            c.config_ok = True
+            self.refresh_osd(c)
+        elif line.startswith("INFO ARGBOSD"):
+            c.argb = True
+        elif line.startswith("KEY "):
+            self.on_key(line[4:].strip())
+        elif line.startswith("STC "):
+            try:
+                self.last_stc = int(line[4:])
+            except ValueError:
+                self.last_stc = None
+            self.event("stc", value=self.last_stc, trick=self.trick)
+            self.stc_event.set()
+        elif line == "CLOSE":
+            return False
+        return True
 
     def broadcast(self, line):
         with self.lock:
@@ -372,9 +418,24 @@ class MockVdr:
         self.send_data(0xffffffffffffffff, (msg + "\r\n").encode() + b"\0", sid=0xff)
 
     def streamer(self):
-        chunk = 188 * 40
+        chunk = 188 * 40  # about one frame of the HD test channel
         t_next = time.monotonic()
         while not self.stop:
+            if self.mark_armed and not self.mark_done and not self.trick and not self.paused:
+                # VDR 2.8: PtsDiff(DeviceGetSTC(), EndPts) on every turn of
+                # the player loop, i.e. one round trip per frame played
+                stc = self.get_stc(0.5)
+                self.mark_polls += 1
+                if stc is not None and stc >= self.mark[0]:
+                    t0, sent0 = self.mark_armed
+                    self.mark_done = True
+                    self.paused = True  # DeviceFreeze()
+                    self.broadcast("TRICKSPEED 0")
+                    elapsed = time.time() - t0
+                    self.event("last_mark_pause", stc=stc, polls=self.mark_polls,
+                               elapsed=round(elapsed, 2),
+                               rate=round((self.pos - sent0) / elapsed / self.channels[0].rate, 2))
+                    continue
             with self.lock:
                 ch = self.channels[self.cur]
                 if self._switched:
@@ -422,6 +483,12 @@ class MockVdr:
                     wait = 0.02
                 else:
                     offset = self.offset
+                    if (self.mark and self.cur == 0 and not self.mark_armed and
+                            offset >= self.mark[1] - PLAYER_BUF):
+                        # VDR has read the frame at the last mark
+                        pts = max([k[0] for k in ch.keyframes if k[1] <= offset] or [0])
+                        self.mark_armed = (time.time(), self.pos)
+                        self.event("mark_armed", media_s=round((self.mark[0] - pts) / 90000, 2))
                     if offset >= len(ch.data):
                         offset = 0
                         self.clear()  # loop: behaves like a channel switch
@@ -695,6 +762,11 @@ def main():
     ap.add_argument("--port-file", help="write the listening port here")
     ap.add_argument("--log", help="append JSON event lines to this file")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--rtt-ms", type=int, default=0,
+                    help="handle control lines this late (a slow link)")
+    ap.add_argument("--last-mark", type=float,
+                    help="replay with a last cut mark this many seconds into the first "
+                         "channel, VDR 2.8 with 'Pause at last mark'")
     args = ap.parse_args()
     MockVdr(args).serve()
 

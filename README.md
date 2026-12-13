@@ -26,6 +26,10 @@ Works against VDR 2.6 / xineliboutput 2.3 (TCP transport):
 * live TV and recordings in H.264 and MPEG-2, including recordings from
   VDR before 1.7 (PES format)
 * automatic reconnect, server discovery on the LAN
+* slow links (VPN, DSL): VDR's position requests are answered ahead of
+  time, so replay should not stall where VDR 2.8 asks once per frame
+  (before the last cut mark with "Pause at last mark" or "Skip edited
+  parts"); tested against the mock's model of VDR 2.8, not a real 2.8
 * Linux (Wayland, X11) and Windows builds
 
 Not yet supported:
@@ -186,7 +190,8 @@ ctest --test-dir build --output-on-failure
   following, the OSD pixels, and fast forward/rewind: pictures are shown,
   the position reported to the server follows them and replay resumes
   there, also when rewinding into the start of the recording while the
-  last pictures trickle in. The HD test channel uses open GOPs (non-IDR keyframes) like
+  last pictures trickle in, and replay up to the last cut mark over a
+  link with 40 ms round trip time (VDR 2.8 polling). The HD test channel uses open GOPs (non-IDR keyframes) like
   broadcasts. Needs Python 3, Pillow and ffmpeg.
 
 The mock server is also handy for development without a VDR:
