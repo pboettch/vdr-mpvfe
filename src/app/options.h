@@ -22,7 +22,7 @@ struct Options {
   std::string ao;
   std::string title = "VDR";
   KeyMode     keymode = KeyMode::XKeySym;
-  bool        hotkeys = true;  // F11 / double click: fullscreen
+  bool        hotkeys = true;  // F11 / double click: fullscreen, Esc / Ctrl+Q: quit
   bool        reconnect = true;
   bool        use_mpv_config = false;
   int         verbose = 0;
@@ -44,7 +44,18 @@ int parse_options(int argc, char **argv, Options &o);
 // mpv --geometry value from --geometry, --width and --height ("" = none).
 std::string window_geometry(const Options &o);
 
-// Does the geometry place the window (+X+Y part)?
+// Does the geometry place the window (+X+Y part, or the X:Y form)?
 bool geometry_has_position(const std::string &geometry);
+
+// mpv options for the window (fullscreen, border, geometry, default size).
+std::vector<std::pair<std::string, std::string>> window_mpv_options(const Options &o);
+
+// --vo/--ao value for mpv: with a trailing comma, so that mpv uses its own
+// choice when the named driver does not exist or fails.
+std::string mpv_driver_list(const std::string &name);
+
+// Open the window through X11 (Xwayland)? A Wayland window cannot choose its
+// position. wayland/x11: WAYLAND_DISPLAY / DISPLAY are set.
+bool use_xwayland(const Options &o, bool wayland, bool x11);
 
 } // namespace vdrfe

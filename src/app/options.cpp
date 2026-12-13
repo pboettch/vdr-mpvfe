@@ -31,11 +31,9 @@ void usage(const char *prog)
     "  -w, --width=W             window width\n"
     "  -h, --height=H            window height\n"
     "      --hwdec=MODE          mpv hardware decoding mode (default auto-safe)\n"
-    "      --vo=DRIVER           mpv video output (default: mpv's choice)\n"
-    "  -V, --video=DRIVER        as vdr-sxfe: xine driver names (opengl, xv,\n"
-    "                            vdpau, ...) leave the choice to mpv, other\n"
-    "                            names are mpv video outputs\n"
-    "      --ao=DRIVER           mpv audio output\n"
+    "      --vo=DRIVER           mpv video output (default: mpv's choice; list:\n"
+    "                            mpv --vo=help); falls back to mpv's choice\n"
+    "      --ao=DRIVER           mpv audio output (list: mpv --ao=help)\n"
     "  -k, --keys=MODE           xkeysym: send keys like vdr-sxfe (\"XKeySym Up\",\n"
     "                            mapped by VDR's remote.conf; default)\n"
     "                            vdr: send VDR key names directly (\"Menu\", \"Ok\")\n"
@@ -44,7 +42,7 @@ void usage(const char *prog)
     "      --title=TEXT          window title (default VDR)\n"
     "      --use-mpv-config      load the user's mpv.conf\n"
     "  -o, --mpv-option=K=V      pass an option to mpv (repeatable)\n"
-    "  -v, --verbose             more log output (-vv, -vvv: protocol traces)\n"
+    "  -v, --verbose             more log output (-vv: protocol trace, mpv log)\n"
     "  -H, --help                show this help\n"
     "      --version             show version\n"
     "\n"
@@ -94,22 +92,6 @@ int verbose_flags(const char *a)
     if (*c != 'v')
       return 0;
   return n;
-}
-
-// vdr-sxfe's -V names xine video drivers; mpv picks its own output for
-// those. Anything else is taken as an mpv --vo value.
-std::string vo_for_video_driver(std::string v)
-{
-  v = v.substr(0, v.find(':'));  // driver:device
-  static const char *xine[] = {"auto", "x11", "xshm", "xv", "xvmc", "xxmc", "vidix",
-                               "sdl", "opengl", "opengl2", "vdpau", "vaapi", "fb",
-                               "DirectFB", "directfb"};
-  for (const char *d : xine)
-    if (v == d)
-      return "";
-  if (v == "none")
-    return "null";
-  return v;
 }
 
 bool parse_target(std::string t, Options &o)
@@ -180,8 +162,6 @@ int parse_options(int argc, char **argv, Options &o)
       o.hwdec = v;
     } else if (take_value(a, "--vo", nullptr, i, argc, argv, v)) {
       o.vo = v;
-    } else if (take_value(a, "--video", "-V", i, argc, argv, v)) {
-      o.vo = vo_for_video_driver(v);
     } else if (take_value(a, "--ao", nullptr, i, argc, argv, v)) {
       o.ao = v;
     } else if (take_value(a, "--title", nullptr, i, argc, argv, v)) {
@@ -227,18 +207,30 @@ int parse_options(int argc, char **argv, Options &o)
       return 2;
     }
   }
+  if ((o.width || o.height) && o.geometry.find(':') != std::string::npos) {
+    std::fprintf(stderr, "--width/--height need a +X+Y position in --geometry, not X:Y\n");
+    return 2;
+  }
   return 0;
 }
 
+namespace {
+
+// Split an mpv geometry into size ("WxH") and position ("+X+Y", "-X+Y",
+// ..., or the whole "X:Y" form).
+void split_geometry(const std::string &g, std::string &size, std::string &pos)
+{
+  size_t p = g.find(':') != std::string::npos ? 0 : g.find_first_of("+-");
+  size     = g.substr(0, p);
+  pos      = p == std::string::npos ? "" : g.substr(p);
+}
+
+} // namespace
+
 std::string window_geometry(const Options &o)
 {
-  // split "WxH+X+Y" into size and position ("+X+Y", "-X+Y", ...)
-  std::string size = o.geometry, pos;
-  size_t p = size.find_first_of("+-");
-  if (p != std::string::npos) {
-    pos = size.substr(p);
-    size.resize(p);
-  }
+  std::string size, pos;
+  split_geometry(o.geometry, size, pos);
   if (o.width || o.height) {
     size_t x      = size.find('x');
     std::string w = x == std::string::npos ? size : size.substr(0, x);
@@ -254,7 +246,45 @@ std::string window_geometry(const Options &o)
 
 bool geometry_has_position(const std::string &geometry)
 {
-  return geometry.find_first_of("+-") != std::string::npos;
+  std::string size, pos;
+  split_geometry(geometry, size, pos);
+  return !pos.empty();
+}
+
+std::vector<std::pair<std::string, std::string>> window_mpv_options(const Options &o)
+{
+  std::vector<std::pair<std::string, std::string>> r;
+  if (o.fullscreen)
+    r.emplace_back("fullscreen", "yes");
+  if (!o.border)
+    r.emplace_back("border", "no");
+  std::string g = window_geometry(o), size, pos;
+  split_geometry(g, size, pos);
+  if (!g.empty())
+    r.emplace_back("geometry", g);
+  if (size.empty())  // no size asked for, also with a position only
+    r.emplace_back("autofit", "1280x720");
+  return r;
+}
+
+std::string mpv_driver_list(const std::string &name)
+{
+  if (name.empty() || name.back() == ',')
+    return name;
+  return name + ",";  // trailing comma: mpv falls back to its own choice
+}
+
+bool use_xwayland(const Options &o, bool wayland, bool x11)
+{
+  if (!wayland || !x11 || !geometry_has_position(window_geometry(o)))
+    return false;
+  std::string vo = o.vo.substr(0, o.vo.find(','));
+  if (vo == "null" || o.vo.find("wayland") != std::string::npos)
+    return false;
+  for (const auto &kv : o.mpv_options)  // the user chose the output
+    if (kv.first == "gpu-context" || kv.first == "vo")
+      return false;
+  return true;
 }
 
 } // namespace vdrfe

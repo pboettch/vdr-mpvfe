@@ -70,30 +70,28 @@ CI builds a Windows package (executable plus DLLs) as an artifact.
 vdr-mpvfe vdr.example.org          # or host:port, xvdr://host:port
 vdr-mpvfe                          # search the server on the local network
 vdr-mpvfe -f --keys=vdr vdrhost    # fullscreen, direct VDR keys
-vdr-mpvfe -g966x543+1596+0 --no-border vdrhost   # placed, no title bar
+vdr-mpvfe -g960x540+1600+0 --no-border vdrhost   # placed, no title bar
 ```
 
-The vdr-sxfe options `-g`, `-w`, `-h`, `-V` and `-v`/`-vvvv` are accepted
-with the same meaning, so an existing vdr-sxfe command line keeps working
-(`-V opengl` and other xine driver names leave the choice to mpv).
+`-g`, `-w`, `-h` and `-v` work as in vdr-sxfe. Other vdr-sxfe options are
+not accepted; the video and audio output are mpv's (`--vo`, `--ao`).
 
 Options (see `--help`):
 
 | option | |
 |---|---|
 | `-f`, `--fullscreen` | start fullscreen |
-| `-g`, `--geometry WxH[+X+Y]` | window size and position (X style; `-X`/`-Y` from the right/bottom) |
+| `-g`, `--geometry WxH[+X+Y]` | window size and position (mpv's `--geometry`: X style, `-X`/`-Y` from the right/bottom, or `X:Y`); without a size the window starts at 1280x720 |
 | `-w`, `--width W`, `-h`, `--height H` | window size (override the size of `-g`) |
 | `--no-border` | window without title bar and frame |
 | `--hwdec MODE` | mpv hardware decoding (`auto-safe` default, `no`, `vaapi`, ...) |
-| `--vo`, `--ao` | mpv video / audio output |
-| `-V`, `--video DRIVER` | as vdr-sxfe: xine driver names are ignored, others are `--vo` |
+| `--vo`, `--ao` | mpv video / audio output (`mpv --vo=help`, `mpv --ao=help` list them); mpv's own choice if the named one fails |
 | `-k`, `--keys xkeysym\|vdr` | key mode (below) |
 | `--no-hotkeys` | do not handle F11 / Esc / Ctrl+Q locally |
 | `--no-reconnect` | exit when the connection is lost |
 | `-o`, `--mpv-option K=V` | any mpv option, e.g. `-o vo=gpu-next -o audio-device=...` |
 | `--use-mpv-config` | read the user's `mpv.conf` |
-| `-v` | more logging (`-vv` adds mpv and protocol traces) |
+| `-v` | more logging (`-vv`: protocol trace and mpv log; more `v`s add nothing) |
 | `-H`, `--help`, `--version` | help, version |
 
 Local hotkeys: **F11** or **double click** toggles fullscreen, **Esc** or

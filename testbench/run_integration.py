@@ -45,9 +45,11 @@ def start_mock(media, work, name):
                              "--quiet"], stderr=subprocess.DEVNULL)
     for _ in range(100):
         if os.path.exists(port_file) and open(port_file).read().strip():
-            break
+            return mock, open(port_file).read().strip(), mock_log
         time.sleep(0.05)
-    return mock, open(port_file).read().strip(), mock_log
+    mock.kill()
+    mock.wait()
+    fail("mock server %s did not start" % name)
 
 
 def check_escape(client, media, work, hotkeys):
@@ -71,6 +73,11 @@ def check_escape(client, media, work, hotkeys):
     keys = [e["line"] for e in events if e["ev"] == "recv" and e["line"].startswith("KEY ")]
     if rc != 0:
         fail("%s: client exit code %d" % (name, rc))
+    # a client that never connected also exits quickly with no keys sent
+    if not any(e["ev"] == "data" for e in events):
+        fail("%s: client did not connect" % name)
+    if took < 1.5:  # the scripted keys start 1.5 s after the client
+        fail("%s: client exited before Escape was pressed (%.1f s)" % (name, took))
     if hotkeys:
         if took > 8:
             fail("Escape did not close the client (ran %.1f s)" % took)

@@ -90,9 +90,13 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
 
 - **vdr-sxfe quits on Escape** (in remote mode), so users map VDR's Back to BackSpace;
   vdr-mpvfe does the same.
-- **A Wayland client cannot position its window.** With a position in `--geometry` mpv is
-  opened with `gpu-context=x11egl` (Xwayland). mpv parses X geometry like X does, including
-  `+-40` (40 px above the top edge), and puts it into WM_NORMAL_HINTS.
+- **A Wayland client cannot position its window.** With a position in `--geometry` the client
+  unsets `WAYLAND_DISPLAY` before mpv starts: mpv then skips its Wayland contexts (it checks
+  the variable, no fallback to the `wayland-0` socket) and opens the window through Xwayland
+  with its usual choice otherwise (`x11vk`, or `x11egl` with `gpu-api=opengl`). Forcing
+  `gpu-context=x11egl` instead broke `-o gpu-api=vulkan` (mpv fell back to `xv`). mpv parses X
+  geometry like X does, including `+-40` (40 px above the top edge), and puts it into
+  WM_NORMAL_HINTS.
 - **KWin (KDE Plasma, Wayland session) keeps new windows inside the screen**: a window asked
   at y = -40 lands at y = 960, whatever the hints (`PPosition` as mpv, `USPosition` plus
   `XMoveWindow` after mapping as vdr-sxfe; checked with a plain Xlib window). Users who placed
@@ -122,7 +126,7 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
 
 - `--stream-dump` plus `ffprobe -show_entries frame=pts,pict_type` and `-count_frames` to tell
   whether pictures are decodable at all, offline and repeatable.
-- The client's `-v -v -v` trace: `trick picture N: pts orig -> fake` lines next to the `STC`
+- The client's `-vv` trace: `trick picture N: pts orig -> fake` lines next to the `STC`
   replies show exactly what the client reported for which picture.
 - mpv's own log through the client: "Enter buffering", "Requesting N threads", "Found 'mpeg' at
   score=25", "Cannot seek in this stream" each pointed straight at a cause.

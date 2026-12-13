@@ -115,27 +115,14 @@ bool MpvPlayer::init(std::string &error)
   opt("stop-screensaver", "yes");
   opt("deinterlace", "auto");
   opt("sid", "no");  // VDR renders DVB subtitles itself, via the OSD
-  if (opts_.fullscreen)
-    opt("fullscreen", "yes");
-  if (!opts_.border)
-    opt("border", "no");
-  std::string geometry = window_geometry(opts_);
-  if (!geometry.empty())
-    opt("geometry", geometry);
-  else
-    opt("autofit", "1280x720");
-  // Wayland does not let a window choose its position: when one is asked
-  // for, open the window through X11 (Xwayland), which the compositor
-  // places as asked. A gpu-context given with -o still wins (set below).
-  if (geometry_has_position(geometry) && std::getenv("WAYLAND_DISPLAY") &&
-      std::getenv("DISPLAY") && opts_.vo != "null") {
-    opt("gpu-context", "x11egl");
-    log(1, "window position given: using X11 (Xwayland), Wayland windows cannot be placed");
-  }
+  // (the switch to X11 for a window position is made in main(), see
+  // use_xwayland())
+  for (const auto &kv : window_mpv_options(opts_))
+    opt(kv.first.c_str(), kv.second);
   if (!opts_.vo.empty())
-    opt("vo", opts_.vo);
+    opt("vo", mpv_driver_list(opts_.vo));
   if (!opts_.ao.empty())
-    opt("ao", opts_.ao);
+    opt("ao", mpv_driver_list(opts_.ao));
   for (const auto &kv : opts_.mpv_options)
     opt(kv.first.c_str(), kv.second);
 

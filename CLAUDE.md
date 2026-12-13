@@ -62,7 +62,7 @@ Before calling work done: unit tests, integration test and the sanitizer build a
 
 ## Debugging aids
 
-- `-v` debug, `-v -v -v` protocol trace including `trick picture N: pts orig -> fake` lines and
+- `-v` debug, `-vv` protocol trace and mpv log, including `trick picture N: pts orig -> fake` lines and
   every `GETSTC`/`STC`.
 - `--vo=null --ao=null` headless, `--exit-after S`, `--script-keys "sleep:1500,m,DOWN,ENTER"`,
   `--keys=vdr` (VDR key names: FORWARD -> FastFwd, PLAY, STOP, digits, ...).

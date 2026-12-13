@@ -23,7 +23,7 @@ listen on that port, with `SO_REUSEADDR`):
 
     VDR xineliboutput DISCOVERY 1.0\r\n
     Server port: 37890\r\n
-    Server address: 192.168.1.2\r\n        (optional)
+    Server address: 192.0.2.10\r\n         (optional)
     Server version: xineliboutput-2.3.0\r\n (optional)
     \r\n
 

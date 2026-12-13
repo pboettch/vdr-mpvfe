@@ -3,6 +3,7 @@
 #include "options.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace vdrfe;
@@ -57,17 +58,15 @@ TEST(options_geometry_like_vdr_sxfe)
 
 TEST(options_vdr_sxfe_command_line)
 {
-  // as vdr-sxfe is run: value glued to -g, negative offset, -V driver, -vvvv
+  // as vdr-sxfe is often run: value glued to -g, negative offset, -vvvv
   Options o;
-  CHECK_EQ(parse({"vdr", "-g966x543+1596+-40", "-V", "opengl", "-vvvv"}, o), 0);
+  CHECK_EQ(parse({"vdr", "-g960x540+1600+-40", "-vvvv"}, o), 0);
   CHECK_EQ(o.host, std::string("vdr"));
-  CHECK_EQ(window_geometry(o), std::string("966x543+1596+-40"));
-  CHECK_EQ(o.vo, std::string());  // mpv's choice
+  CHECK_EQ(window_geometry(o), std::string("960x540+1600+-40"));
   CHECK_EQ(o.verbose, 4);
 
   Options n;
-  CHECK_EQ(parse({"-Vnone", "-w800", "-h450", "-v", "-v"}, n), 0);
-  CHECK_EQ(n.vo, std::string("null"));
+  CHECK_EQ(parse({"-w800", "-h450", "-v", "-v"}, n), 0);
   CHECK_EQ(window_geometry(n), std::string("800x450"));
   CHECK_EQ(n.verbose, 2);
 
@@ -76,9 +75,77 @@ TEST(options_vdr_sxfe_command_line)
   CHECK_EQ(parse({"--no-border"}, b), 0);
   CHECK(!b.border);
 
-  Options g;
-  CHECK_EQ(parse({"--video=gpu-next"}, g), 0);
-  CHECK_EQ(g.vo, std::string("gpu-next"));
+  Options v;  // no -V: mpv names its outputs itself (--vo)
+  CHECK_EQ(parse({"-V", "opengl"}, v), 2);
+}
+
+namespace {
+
+using Kv = std::vector<std::pair<std::string, std::string>>;
+
+Kv window_opts(std::vector<std::string> args)
+{
+  Options o;
+  CHECK_EQ(parse(args, o), 0);
+  return window_mpv_options(o);
+}
+
+} // namespace
+
+TEST(options_window_mpv_options)
+{
+  CHECK(window_opts({}) == Kv({{"autofit", "1280x720"}}));
+  // a position alone keeps the default size
+  CHECK(window_opts({"-g", "+10+10"}) == Kv({{"geometry", "+10+10"}, {"autofit", "1280x720"}}));
+  CHECK(window_opts({"-g", "50%:50%"}) == Kv({{"geometry", "50%:50%"}, {"autofit", "1280x720"}}));
+  CHECK(window_opts({"-g", "800x450+10+10"}) == Kv({{"geometry", "800x450+10+10"}}));
+  CHECK(window_opts({"-h", "576"}) == Kv({{"geometry", "x576"}}));
+  CHECK(window_opts({"-f", "--no-border"}) ==
+        Kv({{"fullscreen", "yes"}, {"border", "no"}, {"autofit", "1280x720"}}));
+}
+
+TEST(options_geometry_x_y_form)
+{
+  CHECK(geometry_has_position("50%:50%"));
+  CHECK(geometry_has_position("10:20"));
+  CHECK(!geometry_has_position("50%"));
+  CHECK(!geometry_has_position(""));
+  Options o;  // -w/-h cannot be combined with the X:Y form
+  CHECK_EQ(parse({"-g", "50%:50%", "-w", "800"}, o), 2);
+}
+
+TEST(options_driver_fallback)
+{
+  CHECK_EQ(mpv_driver_list("gpu-next"), std::string("gpu-next,"));
+  CHECK_EQ(mpv_driver_list("pipewire,"), std::string("pipewire,"));
+  CHECK_EQ(mpv_driver_list(""), std::string());
+}
+
+TEST(options_xwayland_only_for_a_position)
+{
+  Options pos;
+  CHECK_EQ(parse({"-g", "640x360+200+150"}, pos), 0);
+  CHECK(use_xwayland(pos, true, true));
+  CHECK(!use_xwayland(pos, false, true));  // X11 session
+  CHECK(!use_xwayland(pos, true, false));  // no Xwayland
+
+  Options size;
+  CHECK_EQ(parse({"-g", "640x360"}, size), 0);
+  CHECK(!use_xwayland(size, true, true));
+  Options xy;
+  CHECK_EQ(parse({"-g", "10:10"}, xy), 0);
+  CHECK(use_xwayland(xy, true, true));
+
+  // the user chose the output
+  for (auto args : std::vector<std::vector<std::string>>{
+           {"-g", "+0+0", "--vo=null"},
+           {"-g", "+0+0", "--vo", "dmabuf-wayland"},
+           {"-g", "+0+0", "-o", "gpu-context=wayland"},
+           {"-g", "+0+0", "-o", "vo=x11"}}) {
+    Options o;
+    CHECK_EQ(parse(args, o), 0);
+    CHECK(!use_xwayland(o, true, true));
+  }
 }
 
 TEST(options_reject_bad_size)

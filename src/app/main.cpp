@@ -12,6 +12,7 @@
 #include <clocale>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <mutex>
 #include <thread>
@@ -49,6 +50,18 @@ int main(int argc, char **argv)
   if (int rc = parse_options(argc, argv, opts))
     return rc == 1 ? 0 : rc;
   g_verbose = opts.verbose;
+
+#ifndef _WIN32
+  // Wayland does not let a window choose its position: when one is asked
+  // for, mpv opens the window through X11 (Xwayland), which the compositor
+  // places as asked. Without WAYLAND_DISPLAY mpv skips its Wayland outputs
+  // and keeps its usual choice otherwise (forcing gpu-context=x11egl broke
+  // -o gpu-api=vulkan). Done before any thread starts.
+  if (use_xwayland(opts, std::getenv("WAYLAND_DISPLAY"), std::getenv("DISPLAY"))) {
+    unsetenv("WAYLAND_DISPLAY");
+    log_msg(1, "window position given: using X11 (Xwayland), Wayland windows cannot be placed");
+  }
+#endif
   net::init();
 
   if (opts.host.empty()) {
@@ -84,6 +97,7 @@ int main(int argc, char **argv)
 
   // Connection supervisor: connect, watch, reconnect.
   std::atomic<bool> stop{false};
+  std::atomic<int> exit_code{0};  // 1: connection failed with --no-reconnect
   std::mutex stop_mutex;
   std::condition_variable stop_cv;
   auto wait = [&](int ms) {
@@ -101,6 +115,7 @@ int main(int argc, char **argv)
         player.show_message("Cannot connect to " + target + "\n" + error, 4000);
         conn.close();
         if (!opts.reconnect && !ever_connected) {
+          exit_code = 1;
           player.quit();
           return;
         }
@@ -120,6 +135,7 @@ int main(int argc, char **argv)
       conn.close();
       if (!opts.reconnect) {
         log_msg(0, "connection lost: " + why);
+        exit_code = 1;
         player.quit();
         return;
       }
@@ -139,5 +155,5 @@ int main(int argc, char **argv)
   log_msg(2, "stats: frames " + std::to_string(st.frames) + ", bytes " + std::to_string(st.bytes) +
                  ", dropped " + std::to_string(st.dropped) + ", discards " +
                  std::to_string(st.discards) + ", osd " + std::to_string(st.osd_cmds));
-  return 0;
+  return exit_code;
 }
