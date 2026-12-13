@@ -88,7 +88,7 @@ int64_t Session::current_stc()
 {
   int64_t stc = player_.stc();
   std::lock_guard<std::mutex> lk(mutex_);
-  if (stc >= 0 && retime_.has_timeline()) {
+  if (retime_.has_timeline()) {
     int64_t o = retime_.original_for(stc);
     if (o >= 0)
       stc = o;
@@ -145,6 +145,14 @@ void Session::apply_trick_speed(int speed, bool backwards)
     iframes = retime_.active();  // paused in trick mode
   }
   player_.set_playback(s, trick, iframes);
+  if (iframes && !iframe_mode_) {
+    // VDR flushes (DISCARD) right before TRICKSPEED, so the stream was
+    // reopened with the probe settings of normal play: reopen it once more
+    // (still empty) so the demuxer probes for the I-frame trickle
+    std::lock_guard<std::mutex> lk(mutex_);
+    restart_locked();
+  }
+  iframe_mode_ = iframes;
 }
 
 void Session::handle_line(const std::string &line)

@@ -10,10 +10,14 @@ the mock server, drives it with scripted key presses and checks the result:
   * audio track switch is followed (VDR sends only the selected track)
   * the OSD menu is composed with the expected colors
   * channel switch latency (reported, checked against a generous limit)
+  * trick play: fast forward and fast rewind show pictures, the position
+    reported to the server (GETSTC) runs in the trick direction, and replay
+    resumes where the trick play got to
 
 Usage: run_integration.py <vdr-mpvfe binary> [media dir]
 """
 
+import hashlib
 import json
 import os
 import re
@@ -37,9 +41,20 @@ def main():
     client = os.path.abspath(sys.argv[1])
     work = tempfile.mkdtemp(prefix="vdrfe-it-")
     media = sys.argv[2] if len(sys.argv) > 2 else os.path.join(work, "media")
-    if not os.path.exists(os.path.join(media, "hd.ts")):
-        subprocess.check_call([os.path.join(HERE, "gen_media.sh"), media, "15"],
-                              stdout=subprocess.DEVNULL)
+    # regenerate when the generator (or the length) changed
+    gen = os.path.join(HERE, "gen_media.sh")
+    with open(gen, "rb") as f:
+        stamp = hashlib.sha256(f.read() + b"30").hexdigest()
+    stamp_file = os.path.join(media, ".stamp")
+    try:
+        with open(stamp_file) as f:
+            fresh = f.read().strip() == stamp
+    except OSError:
+        fresh = False
+    if not fresh or not os.path.exists(os.path.join(media, "hd.ts")):
+        subprocess.check_call([gen, media, "30"], stdout=subprocess.DEVNULL)
+        with open(stamp_file, "w") as f:
+            f.write(stamp)
     osd_dir = os.path.join(work, "osd")
     os.makedirs(osd_dir)
     port_file = os.path.join(work, "port")
@@ -56,10 +71,11 @@ def main():
                 break
             time.sleep(0.05)
         port = open(port_file).read().strip()
-        keys = "m,DOWN,ENTER,sleep:3000,PGUP,sleep:3000,a,sleep:2000,ESC"
+        keys = ("m,DOWN,ENTER,sleep:3000,PGUP,sleep:3000,a,sleep:2000,ESC,sleep:1500,"
+                "FORWARD,sleep:2500,PLAY,sleep:2500,REWIND,sleep:2500,PLAY,sleep:2000")
         with open(client_log, "w") as log:
             rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
-                                  "-vv", "--no-reconnect", "--exit-after", "12",
+                                  "-vv", "--no-reconnect", "--exit-after", "25",
                                   "--osd-dump", osd_dir, "--script-keys", keys]
                                  + os.environ.get("VDRFE_ARGS", "").split(),
                                  stdout=log, stderr=subprocess.STDOUT, timeout=60)
@@ -83,7 +99,9 @@ def main():
     # --- keys
     got_keys = [l for l in lines if l.startswith("KEY ")]
     want = ["KEY XKeySym m", "KEY XKeySym Down", "KEY XKeySym Return", "KEY XKeySym Prior",
-            "KEY XKeySym a", "KEY XKeySym Escape"]
+            "KEY XKeySym a", "KEY XKeySym Escape", "KEY XKeySym XF86AudioForward",
+            "KEY XKeySym XF86AudioPlay", "KEY XKeySym XF86AudioRewind",
+            "KEY XKeySym XF86AudioPlay"]
     if got_keys != want:
         fail("keys: got %s, want %s" % (got_keys, want))
     # --- channels
@@ -99,7 +117,7 @@ def main():
     restarts = [t for t, msg in ts if msg.startswith("stream restart")]
     shown = [t for t, msg in ts if "first video frame after restart shown" in msg]
     latencies = []
-    for r in restarts[-2:]:  # the two channel switches
+    for r in restarts[1:3]:  # the two channel switches
         after = [s for s in shown if s >= r]
         if not after:
             fail("no video after stream restart at %.3f" % r)
@@ -128,6 +146,37 @@ def main():
             fail("OSD size %s" % (im.size,))
     except ImportError:
         print("(Pillow missing, OSD pixels not checked)")
+
+    # --- trick play
+    tricks = [e for e in events if e["ev"] == "trick"]
+    resumes = [e for e in events if e["ev"] == "resume"]
+    if [e["direction"] for e in tricks] != [1, -1] or len(resumes) != 2:
+        fail("trick play events: %s / %s" % (tricks, resumes))
+    for trick, resume in zip(tricks, resumes):
+        name = "fast forward" if trick["direction"] > 0 else "fast rewind"
+        stcs = [e["value"] for e in events if e["ev"] == "stc" and
+                trick["t"] < e["t"] < resume["t"] and e["value"] is not None and
+                e["value"] > 0]
+        if stcs and abs(stcs[0] - trick["pts"]) > 90000:
+            fail("%s: first reported position %d is not the trick start %d" %
+                 (name, stcs[0], trick["pts"]))
+        moved = (stcs[-1] - stcs[0]) * trick["direction"] if len(stcs) >= 2 else 0
+        print("%s: %d position reports, moved %.1f s, resumed %+.1f s from start" %
+              (name, len(stcs), moved / 90000.0,
+               (resume["pts"] - trick["pts"]) / 90000.0))
+        # the mock sends 4 I-frames (1 s apart) per second for 2.5 s
+        if moved < 3 * 90000:
+            fail("%s: reported position did not follow the pictures: %s" % (name, stcs[:8]))
+        if (resume["pts"] - trick["pts"]) * trick["direction"] < 3 * 90000:
+            fail("%s: replay did not resume where trick play got to" % name)
+    # pictures were shown during each trick play
+    for key in ("FastFwd", "FastRew"):
+        tk = [t for t, msg in ts if msg.startswith("key ") and "-> " in msg and
+              msg.split()[1] in ("FORWARD", "REWIND") and
+              (key == "FastFwd") == (msg.split()[1] == "FORWARD")]
+        nxt = [t for t, msg in ts if msg.startswith("key PLAY") and tk and t > tk[0]]
+        if not tk or not nxt or not [t for t in shown if tk[0] < t < nxt[0]]:
+            fail("no picture shown during %s" % key)
 
     errors = [msg for t, msg in ts if msg.startswith("connection lost") or
               "protocol error" in msg or "decode failed" in msg]

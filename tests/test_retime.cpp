@@ -69,7 +69,8 @@ TEST(retime_rewinding_iframes_get_even_timeline)
   CHECK_EQ(r.original_for(900000), 900000);
   CHECK_EQ(r.original_for(900000 + 3600 + 1000), 856800);
   CHECK_EQ(r.original_for(900000 + 3 * 3600 + 50000), 770400);
-  CHECK_EQ(r.original_for(1000), -1);
+  CHECK_EQ(r.original_for(1000), 900000);  // nothing shown yet: trick start
+  CHECK_EQ(r.original_for(-1), 900000);
 }
 
 TEST(retime_keeps_fields_together_and_dts)

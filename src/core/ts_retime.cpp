@@ -130,8 +130,12 @@ void TsRetimer::rewrite_pes(uint8_t *pes, size_t n)
 
 int64_t TsRetimer::original_for(int64_t t) const
 {
-  if (map_.empty() || ts_diff(t, map_.front().first) < 0)
+  if (map_.empty())
     return -1;
+  // before the first picture is shown (or no position at all): the
+  // trick play has not moved yet
+  if (t < 0 || ts_diff(t, map_.front().first) < 0)
+    return map_.front().second;
   // last group that started at or before t
   for (auto it = map_.rbegin(); it != map_.rend(); ++it) {
     if (ts_diff(t, it->first) >= 0)

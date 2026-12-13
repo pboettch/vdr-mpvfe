@@ -135,7 +135,13 @@ with a timestamp-driven player:
   slice headers (`H264Renumber`): when rewinding, the pictures would
   otherwise count backwards and the decoder drops every one of them as
   "out of order";
-* audio tracks are disabled while it lasts.
+* audio tracks are disabled while it lasts;
+* the player shows each picture as soon as it is decoded: no buffering
+  pause after an underrun, short stream probing, single-threaded software
+  decoding with `low_delay` (pictures arrive a few per second, and frame
+  threads or reordering would hold several of them back);
+* until the first picture is shown, `GETSTC` answers with the PTS of the
+  first trick picture, so a quick Play resumes where trick play began.
 
 `TRICKSPEED n` (n > 1) without `Backwards` is slow motion of the complete
 stream, `TRICKSPEED -n` without `Backwards` fast play of the complete

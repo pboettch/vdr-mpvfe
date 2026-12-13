@@ -365,6 +365,22 @@ void MpvPlayer::set_playback(double speed, bool trick, bool iframes)
   trick_ = trick;
   if (iframes != iframes_.load()) {
     iframes_ = iframes;
+    // I-frames arrive slowly and an audio track listed in the PMT never gets
+    // data: with the normal probe time lavf would wait for ~12 pictures
+    mpv_set_property_string(mpv_, "options/demuxer-lavf-analyzeduration",
+                            iframes ? "0.05" : "0.5");
+    // frame threading delays the first output by one frame per thread,
+    // which is seconds at a few pictures per second
+    mpv_set_property_string(mpv_, "options/vd-lavc-threads", iframes ? "1" : "0");
+    // pictures arrive one by one: show each when it is there instead of
+    // pausing to buffer a second of (re-timed) pictures after every underrun
+    mpv_set_property_string(mpv_, "cache-pause", iframes ? "no" : "yes");
+    // a few pictures per second decode fine in software; hardware decoding
+    // forces frame threads (and queues) that hold back the first pictures.
+    // Without B-frames (I-frames only, renumbered in order) the decoder
+    // need not hold pictures back for reordering either.
+    mpv_set_property_string(mpv_, "options/hwdec", iframes ? "no" : opts_.hwdec.c_str());
+    mpv_set_property_string(mpv_, "options/vd-lavc-o", iframes ? "flags=+low_delay" : "");
     if (iframes) {
       // no audio in I-frame trick play; a selected audio track would make
       // mpv wait for audio data forever

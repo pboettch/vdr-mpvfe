@@ -37,8 +37,8 @@ public:
   // packets (a partial trailing packet is left alone).
   void process(uint8_t *data, size_t len);
 
-  // Original PTS of the picture shown at synthetic time `t`, or -1 when
-  // `t` is not covered by the timeline.
+  // Original PTS of the picture shown at synthetic time `t`; the first
+  // picture's for t < 0 (unknown) or before it; -1 without a timeline.
   int64_t original_for(int64_t t) const;
   bool has_timeline() const { return !map_.empty(); }
   size_t pictures() const { return pictures_; }  // groups started so far

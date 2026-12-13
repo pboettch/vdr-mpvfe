@@ -156,14 +156,18 @@ ctest --test-dir build --output-on-failure
   `testbench/mockvdr.py`, a mock xineliboutput server that streams
   generated HD/SD test channels, draws an OSD menu and reacts to keys. It
   checks handshake, keys, video after channel switches, audio track
-  following and the OSD pixels. Needs Python 3, Pillow and ffmpeg.
+  following, the OSD pixels, and fast forward/rewind: pictures are shown,
+  the position reported to the server follows them and replay resumes
+  there. The HD test channel uses open GOPs (non-IDR keyframes) like
+  broadcasts. Needs Python 3, Pillow and ffmpeg.
 
 The mock server is also handy for development without a VDR:
 
 ```bash
 testbench/gen_media.sh /tmp/media
 testbench/mockvdr.py /tmp/media/hd.ts /tmp/media/sd.ts --port 37890
-build/vdr-mpvfe 127.0.0.1         # m = menu, PgUp/PgDn = channels, p = pause
+build/vdr-mpvfe 127.0.0.1   # m = menu, PgUp/PgDn = channels, p = pause,
+                            # media keys = fast forward/rewind/play
 ```
 
 Test aids in the client: `--osd-dump DIR` writes every composed OSD as PPM,

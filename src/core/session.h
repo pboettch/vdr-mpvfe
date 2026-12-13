@@ -115,6 +115,7 @@ private:
   bool     need_psi_      = false;  // insert cached PAT/PMT before next data
   TsPsiCache psi_;
   TsRetimer  retime_;             // I-frame trick mode timestamps
+  bool       iframe_mode_ = false;  // last set_playback(..., iframes)
   int      audio_pid_     = -1;
   Stats    stats_;
 

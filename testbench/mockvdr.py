@@ -119,8 +119,10 @@ class Channel:
             self.data = f.read()
         self.data = self.data[:len(self.data) // 188 * 188]
         self.audio_pids = []
+        self.video_pid = None
         self.header = b""
         self._scan()
+        self.keyframes = self._keyframes()  # [(pts, file offset)]
 
     def _scan(self):
         pat = pmt = None
@@ -146,10 +148,42 @@ class Channel:
                     eil = ((pkt[q + 3] & 0x0f) << 8) | pkt[q + 4]
                     if st in (0x03, 0x04, 0x0f, 0x11, 0x81, 0x87, 0x06):
                         self.audio_pids.append(epid)
+                    elif st in (0x01, 0x02, 0x1b, 0x24) and self.video_pid is None:
+                        self.video_pid = epid
                     q += 5 + eil
             if pat and pmt:
                 break
         self.header = (pat or b"") + (pmt or b"")
+
+
+    def _keyframes(self):
+        """Positions and PTS of the keyframes (VDR's index file)."""
+        try:
+            out = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                 "packet=pts,pos,flags", "-of", "csv=p=0", self.path]).decode()
+        except Exception:
+            return []
+        kf = []
+        for line in out.split():
+            f = line.split(",")
+            if len(f) >= 3 and "K" in f[2] and f[0] != "N/A" and f[1] != "N/A":
+                kf.append((int(f[0]), int(f[1]) // 188 * 188))
+        return kf
+
+    def iframe(self, i):
+        """TS packets of keyframe i, video only (what VDR sends in trick play)."""
+        out = bytearray()
+        off = self.keyframes[i][1]
+        while off + 188 <= len(self.data):
+            pkt = self.data[off:off + 188]
+            pid = ((pkt[1] & 0x1f) << 8) | pkt[2]
+            if pid == self.video_pid:
+                if pkt[1] & 0x40 and out:
+                    break
+                out += pkt
+            off += 188
+        return bytes(out)
 
 
 # --------------------------------------------------------------- server
@@ -195,6 +229,11 @@ class MockVdr:
         self.log_file = open(args.log, "a") if args.log else None
         self.stop = False
         self._switched = False
+        self.offset = 0           # read position in the current channel file
+        self.trick = 0            # 0 = normal play, +1 fast forward, -1 fast rewind
+        self.trick_idx = 0
+        self.stc_event = threading.Event()
+        self.last_stc = None
 
     # ---------------------------------------------------------- logging
     def event(self, kind, **kw):
@@ -276,6 +315,13 @@ class MockVdr:
                 c.argb = True
             elif line.startswith("KEY "):
                 self.on_key(line[4:].strip())
+            elif line.startswith("STC "):
+                try:
+                    self.last_stc = int(line[4:])
+                except ValueError:
+                    self.last_stc = None
+                self.event("stc", value=self.last_stc, trick=self.trick)
+                self.stc_event.set()
             elif line == "CLOSE":
                 break
         self.event("disconnect", client=c.id)
@@ -313,18 +359,29 @@ class MockVdr:
         self.send_data(0xffffffffffffffff, (msg + "\r\n").encode() + b"\0", sid=0xff)
 
     def streamer(self):
-        offset = 0
         chunk = 188 * 40
         t_next = time.monotonic()
         while not self.stop:
             with self.lock:
                 ch = self.channels[self.cur]
                 if self._switched:
-                    offset = 0
+                    self.offset = 0
                     self._switched = False
-                if self.paused:
+                if self.trick:
+                    # one I-frame every 250 ms, in trick direction, no audio
+                    data = ch.iframe(self.trick_idx)
+                    self.send_data(self.pos, data)
+                    self.pos += len(data)
+                    nxt = self.trick_idx + self.trick
+                    if 0 <= nxt < len(ch.keyframes):
+                        self.trick_idx = nxt
                     data = b""
+                    wait = 0.25
+                elif self.paused:
+                    data = b""
+                    wait = 0.02
                 else:
+                    offset = self.offset
                     if offset >= len(ch.data):
                         offset = 0
                         self.clear()  # loop: behaves like a channel switch
@@ -332,6 +389,7 @@ class MockVdr:
                         self.pos += len(ch.header)
                     data = ch.data[offset:offset + chunk]
                     offset += len(data)
+                    self.offset = offset
                     apids = ch.audio_pids
                     if len(apids) > 1:
                         # forward only the selected audio track (like VDR)
@@ -347,7 +405,7 @@ class MockVdr:
                     self.send_data(self.pos, data)
                     self.pos += len(data)
             if not data:
-                time.sleep(0.02)
+                time.sleep(wait)
                 t_next = time.monotonic()
                 continue
             t_next += chunk / ch.rate
@@ -378,6 +436,9 @@ class MockVdr:
         "XKeySym Next": "Channel-", "Channel-": "Channel-",
         "XKeySym p": "Pause", "Pause": "Pause", "Play/Pause": "Pause",
         "XKeySym a": "Audio", "Audio": "Audio", "XKeySym i": "Info", "Info": "Info",
+        "XKeySym XF86AudioForward": "FastFwd", "FastFwd": "FastFwd",
+        "XKeySym XF86AudioRewind": "FastRew", "FastRew": "FastRew",
+        "XKeySym XF86AudioPlay": "Play", "Play": "Play",
     }
 
     def on_key(self, key):
@@ -401,11 +462,55 @@ class MockVdr:
             self.switch_channel(-1)
         elif k == "Pause":
             self.toggle_pause()
+        elif k in ("FastFwd", "FastRew"):
+            self.start_trick(1 if k == "FastFwd" else -1)
+        elif k == "Play" and self.trick:
+            threading.Thread(target=self.resume_play, daemon=True).start()
         elif k == "Audio":
             self.next_audio()
         elif k == "Info":
             self.info_until = time.time() + 3
         self.refresh_osd()
+
+    # ---------------------------------------------------------- trick play
+    def get_stc(self, timeout=1.0):
+        self.stc_event.clear()
+        self.broadcast("GETSTC")
+        if not self.stc_event.wait(timeout):
+            return None
+        return self.last_stc
+
+    def start_trick(self, direction):
+        """VDR: Empty() (flush) + TrickSpeed -> xineliboutput sends
+        DISCARD and "TRICKSPEED -12 Backwards" (for both directions)."""
+        with self.lock:
+            ch = self.channels[self.cur]
+            if not ch.keyframes or ch.video_pid is None:
+                return
+            idx = 0
+            for i, (pts, off) in enumerate(ch.keyframes):
+                if off <= self.offset:
+                    idx = i
+            self.trick_idx = idx
+            self.trick = direction
+            self.clear()
+            self.broadcast("TRICKSPEED -12 Backwards")
+        self.event("trick", direction=direction, pts=ch.keyframes[idx][0])
+
+    def resume_play(self):
+        """VDR: Empty() asks the STC and continues at the nearest frame."""
+        stc = self.get_stc()
+        with self.lock:
+            ch = self.channels[self.cur]
+            idx = self.trick_idx
+            if stc is not None and stc >= 0:
+                idx = min(range(len(ch.keyframes)),
+                          key=lambda i: abs(ch.keyframes[i][0] - stc))
+            self.trick = 0
+            self.broadcast("TRICKSPEED 1")
+            self.clear()
+            self.offset = ch.keyframes[idx][1]
+        self.event("resume", stc=stc, pts=ch.keyframes[idx][0])
 
     def toggle_pause(self):
         self.paused = not self.paused
@@ -423,6 +528,8 @@ class MockVdr:
     def osd_timer(self):
         shown = False
         while not self.stop:
+            if self.trick:
+                threading.Thread(target=self.get_stc, daemon=True).start()
             vis = time.time() < self.info_until
             if shown and not vis:
                 self.refresh_osd()
