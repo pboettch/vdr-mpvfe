@@ -1,0 +1,176 @@
+# vdr-mpvfe
+
+A modern remote frontend for [VDR](https://www.tvdr.de/) with
+[vdr-plugin-xineliboutput](https://sourceforge.net/projects/xineliboutput/),
+built on [libmpv](https://mpv.io/). It replaces `vdr-sxfe` without any change
+on the server: it shows the TV picture **and VDR's own OSD** (menus, skins,
+replay display, subtitles) and sends the keyboard to VDR, so VDR is
+controlled exactly as with `vdr-sxfe`.
+
+Why: `vdr-sxfe` depends on xine-lib, which is barely maintained. mpv brings
+current hardware decoding (VA-API, VDPAU, NVDEC, D3D11), good
+deinterlacing, Wayland, X11 and Windows support.
+
+## Status
+
+Works against VDR 2.6 / xineliboutput 2.3 (TCP transport):
+
+* live TV and replay, H.264/HEVC/MPEG-2 video, AC-3/E-AC-3/AAC/MP2 audio
+* VDR OSD (palette and true-color skins) scaled to the window, blended over
+  the video
+* keyboard: vdr-sxfe compatible (`XKeySym` remote, existing `remote.conf`
+  entries keep working) or direct VDR key names
+* pause/play, audio track changes, channel switching (~0.2 s plus the wait
+  for the next keyframe)
+* automatic reconnect, server discovery on the LAN
+* Linux (Wayland, X11) and Windows builds
+
+Not yet supported:
+
+* the xineliboutput media player (`PLAYFILE`: playing files/DVDs through
+  the server), picture-in-picture, screenshots for VDR (`GRAB`)
+* UDP/RTP transports (TCP only)
+* fast forward/rewind are implemented but not yet verified against a real
+  VDR
+
+## Building
+
+Requirements: a C++17 compiler, CMake ≥ 3.16, libmpv ≥ 0.33 (client API 2.2).
+
+Debian/Ubuntu:
+
+```bash
+sudo apt install build-essential cmake pkg-config libmpv-dev
+cmake -S . -B build
+cmake --build build
+```
+
+Windows (MSYS2 UCRT64 shell):
+
+```bash
+pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,mpv}
+cmake -S . -B build -G Ninja
+cmake --build build
+```
+
+CI builds a Windows package (executable plus DLLs) as an artifact.
+
+## Usage
+
+```bash
+vdr-mpvfe vdr.example.org          # or host:port, xvdr://host:port
+vdr-mpvfe                          # search the server on the local network
+vdr-mpvfe -f --keys=vdr vdrhost    # fullscreen, direct VDR keys
+```
+
+Options (see `--help`):
+
+| option | |
+|---|---|
+| `-f`, `--fullscreen` | start fullscreen |
+| `-g`, `--geometry WxH` | window size |
+| `--hwdec MODE` | mpv hardware decoding (`auto-safe` default, `no`, `vaapi`, ...) |
+| `--vo`, `--ao` | mpv video / audio output |
+| `-k`, `--keys xkeysym\|vdr` | key mode (below) |
+| `--no-hotkeys` | do not handle F11 / Ctrl+Q locally |
+| `--no-reconnect` | exit when the connection is lost |
+| `-o`, `--mpv-option K=V` | any mpv option, e.g. `-o vo=gpu-next -o audio-device=...` |
+| `--use-mpv-config` | read the user's `mpv.conf` |
+| `-v` | more logging (`-vv` adds mpv and protocol traces) |
+
+Local hotkeys: **F11** or **double click** toggles fullscreen, **Ctrl+Q**
+quits. Everything else goes to VDR.
+
+### Keys
+
+* `--keys=xkeysym` (default): keys are sent like `vdr-sxfe` does,
+  `KEY XKeySym <keysym>`. If you used `vdr-sxfe`, your `remote.conf`
+  already has the mapping; otherwise VDR starts key learning on first
+  connection. Example `remote.conf` lines:
+
+      XKeySym.Up         Up
+      XKeySym.Return     Return
+      XKeySym.m          m
+      XKeySym.Escape     Escape
+
+* `--keys=vdr`: VDR key names are sent directly, no `remote.conf` needed:
+
+  | key | VDR | key | VDR |
+  |---|---|---|---|
+  | arrows | Up/Down/Left/Right | Enter | Ok |
+  | Esc, Backspace | Back | m, Home | Menu |
+  | F1–F4 | Red/Green/Yellow/Blue | 0–9 | 0–9 |
+  | i, F5 | Info | Space | Play/Pause |
+  | s | Stop | r | Record |
+  | `.` / `,` | FastFwd / FastRew | PgUp / PgDn | Channel+ / Channel- |
+  | p | PrevChannel | + / - | Volume+ / Volume- |
+  | a | Audio | t | Subtitles |
+  | e | Schedule | c | Channels |
+  | w | Timers | l | Recordings |
+  | o | Setup | k | Commands |
+
+  Media keys (play, stop, volume, ...) map to their VDR counterparts.
+
+## Server setup
+
+Nothing beyond what `vdr-sxfe` needs: in the xineliboutput plugin setup,
+enable remote clients (port 37890) with the TCP transport, and list the
+client's address in `plugins/xineliboutput/allowed_hosts.conf`.
+
+A true-color skin can use 32-bit OSDs: vdr-mpvfe announces ARGB OSD support
+to the server.
+
+## How it works
+
+```
+             control (text + OSD) ┌──────────────┐  OSD   ┌───────────────┐
+ VDR + xineliboutput ────────────▶│   Session    │───────▶│ OSD compositor │──▶ mpv overlay-add
+  (port 37890)       ◀── KEY ─────│ (src/core)   │        └───────────────┘
+                     data (TS) ──▶│ discard/flush│─TS──▶ stream buffer ──▶ mpv stream_cb ──▶ decode/display
+                                  └──────────────┘
+```
+
+* `src/core` — protocol logic without I/O: OSD RLE decoders, parsers for
+  both channels, the session state machine (flush/discard, trick speed,
+  sync replies), PAT/PMT tracking, key mapping. Fully unit tested.
+* `src/net` — sockets, connection threads, discovery.
+* `src/app` — libmpv integration and the program.
+
+The wire protocol is documented in [docs/protocol.md](docs/protocol.md).
+
+## Testing
+
+```bash
+cmake -S . -B build && cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+* `unit` — protocol core tests (`build/vdrfe_tests [filter]`), including
+  round trips of all OSD codecs, split-point and fuzz tests of the parsers
+  and a PAT/PMT capture from a real VDR.
+* `integration` — runs the client headless (`--vo=null --ao=null`) against
+  `testbench/mockvdr.py`, a mock xineliboutput server that streams
+  generated HD/SD test channels, draws an OSD menu and reacts to keys. It
+  checks handshake, keys, video after channel switches, audio track
+  following and the OSD pixels. Needs Python 3, Pillow and ffmpeg.
+
+The mock server is also handy for development without a VDR:
+
+```bash
+testbench/gen_media.sh /tmp/media
+testbench/mockvdr.py /tmp/media/hd.ts /tmp/media/sd.ts --port 37890
+build/vdr-mpvfe 127.0.0.1         # m = menu, PgUp/PgDn = channels, p = pause
+```
+
+Test aids in the client: `--osd-dump DIR` writes every composed OSD as PPM,
+`--script-keys "m,DOWN,sleep:500,ENTER"` presses keys,
+`--screenshot SECONDS:FILE` saves a window screenshot (video + OSD),
+`--exit-after SECONDS`.
+
+Sanitizer build: `cmake -S . -B build-asan -DVDRFE_SANITIZE=ON`.
+
+## License
+
+GPL-2.0-or-later. The OSD bitmap formats and the protocol follow
+vdr-plugin-xineliboutput (© Petri Hintukainen, GPL-2.0-or-later); the
+implementation here is independent.

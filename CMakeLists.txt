@@ -50,6 +50,7 @@ target_include_directories(vdrfe_net PUBLIC src/net)
 target_link_libraries(vdrfe_net PUBLIC vdrfe_core)
 if(WIN32)
   target_link_libraries(vdrfe_net PUBLIC ws2_32)
+  target_compile_definitions(vdrfe_net PUBLIC _WIN32_WINNT=0x0601 WIN32_LEAN_AND_MEAN)
 endif()
 
 # ---------------------------------------------------------------- client
@@ -103,4 +104,14 @@ if(VDRFE_BUILD_TESTS)
   target_include_directories(vdrfe_tests PRIVATE tests src/app)
   target_link_libraries(vdrfe_tests PRIVATE vdrfe_core)
   add_test(NAME unit COMMAND vdrfe_tests)
+
+  # End-to-end test against the mock server (needs python3, ffmpeg, libmpv)
+  find_package(Python3 COMPONENTS Interpreter)
+  find_program(FFMPEG_EXECUTABLE ffmpeg)
+  if(VDRFE_BUILD_CLIENT AND Python3_Interpreter_FOUND AND FFMPEG_EXECUTABLE AND NOT WIN32)
+    add_test(NAME integration
+      COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/testbench/run_integration.py
+              $<TARGET_FILE:vdr-mpvfe> ${CMAKE_BINARY_DIR}/testmedia)
+    set_tests_properties(integration PROPERTIES TIMEOUT 180)
+  endif()
 endif()

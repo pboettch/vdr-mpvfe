@@ -1,0 +1,175 @@
+# The xineliboutput network protocol (as used by vdr-mpvfe)
+
+This describes the remote frontend protocol of
+[vdr-plugin-xineliboutput](https://sourceforge.net/projects/xineliboutput/)
+2.x as implemented by `vdr-sxfe` / `xine_input_vdr.c`, from the client's
+point of view. It was written from the plugin sources (2.3.0) and verified
+against a VDR 2.6.9 server. Only the parts vdr-mpvfe uses are covered in
+detail; UDP/RTP/pipe transports and the HTTP/RTSP streaming modes are only
+mentioned.
+
+All multi-byte binary values are big-endian (network order).
+
+## Discovery (optional)
+
+UDP port 37890, broadcast. The client sends
+
+    VDR xineliboutput DISCOVERY 1.0\r\n
+    Client: <ip>:<port>\r\n
+    \r\n
+
+and servers answer with a **broadcast** to port 37890 (so the client must
+listen on that port, with `SO_REUSEADDR`):
+
+    VDR xineliboutput DISCOVERY 1.0\r\n
+    Server port: 37890\r\n
+    Server address: 192.168.1.2\r\n        (optional)
+    Server version: xineliboutput-2.3.0\r\n (optional)
+    \r\n
+
+## Connections
+
+Both channels are TCP connections to the server port (default 37890).
+
+### Control channel
+
+    C: CONTROL\r\n
+    S: VDR-2.6.9 xineliboutput-2.3.0 OSDSTREAM READY\r\n
+    S: CLIENT-ID 2\r\n
+
+Instead of the greeting the server may answer `Access denied.\r\n` (client
+address not in `plugins/xineliboutput/allowed_hosts.conf`) or
+`Server busy.\r\n`.
+
+The channel then carries CRLF-terminated text lines in both directions. The
+server line `OSDCMD` is followed by binary OSD data (see below), so the
+client parser has to switch to binary mode after that line.
+
+### Data channel (TCP transport)
+
+    C: DATA <client-id> 0x<ctrl-ip-hex>:<ctrl-port> <a.b.c.d>\r\n
+    S: DATA\r\n
+
+`ctrl-ip`/`ctrl-port` are the local address of the control connection
+(the server does not check them today). After `DATA\r\n` the server sends
+frames:
+
+    u64 pos       stream position of the first payload byte
+    u32 len       payload length
+    u8  stream    0x00 = primary audio/video, 0x01-0x11 = PIP,
+                  0xfd = padding, 0xff = in-band control message
+    len bytes payload
+
+The primary stream is MPEG-TS with VDR ≥ 1.7 (PES for old servers or the
+media player). The first frame after connecting has `pos` 0 and holds the
+current PAT and PMT.
+
+VDR forwards **only the selected audio track**, but the PMT lists all of
+them, so a demuxer that waits for data on every PMT stream stalls. Players
+should take stream information from the PMT and follow the audio PID that
+actually carries data.
+
+In-band control frames (`stream` 0xff, `pos` = 2^64-1) contain
+`"<COMMAND>\r\n\0"`. They are used for messages that must be applied in
+stream order: `DISCARD` (sent on both channels) and `BLANK`.
+
+### OSD channel (optional)
+
+A third connection with `OSD <client-id> 0x<ip>:<port> <ip>\r\n` (server
+answers `OSD\r\n`) moves OSD commands off the control channel. vdr-mpvfe
+does not use it.
+
+## Client → server messages
+
+| Message | Meaning |
+|---|---|
+| `INFO ARGBOSD RLE` | client renders 32-bit ARGB OSD with RLE compression (lets VDR skins use true color) |
+| `CONFIG` | request the current settings; the server answers with a series of control lines ending in `CONFIG END` |
+| `KEY <remote> <key>` | key press for VDR's remote `<remote>` (e.g. `KEY XKeySym Up`, mapped via `remote.conf`); optional suffixes `Repeat`, `Release` |
+| `KEY <key>` | key press with a VDR key name (`KEY Menu`, `KEY Ok`, `KEY Channel+`) |
+| `RESULT <token> <value>` | reply to a synchronous request (`SYNC`, `FLUSH`, media player requests) |
+| `STC <pts>` | reply to `GETSTC`: current presentation time, 90 kHz |
+| `GRAB <token> <size>` + data | reply to `GRAB` (screenshot); size 0 = not supported |
+| `CLOSE` | disconnect |
+
+`vdr-sxfe` sends keyboard input as `KEY XKeySym <X keysym name>` with
+`Alt+` and `Ctrl+` prefixes (in that order) when those modifiers are held.
+
+## Server → client messages
+
+| Message | Meaning / expected client reaction |
+|---|---|
+| `NOVIDEO 0\|1` | audio-only (radio) channel |
+| `LIVE 0\|1` | live TV (stream arrives in real time) vs. replay (server is flow controlled by the client) |
+| `TRICKSPEED <n> [Backwards]` | 0 = pause, ±1 = normal, n > 1 = slow motion (1/n), n < -1 = fast (every n'th frame / n× speed), `Backwards` = I-frames in reverse order |
+| `STILL 0\|1` | still picture mode |
+| `DISCARD <pos> <frames>` | flush: drop everything buffered and all data with stream position `< pos` (channel switch, seek, mode change). Sent on the control channel and in-band; apply once |
+| `STREAMPOS <pos>` | set the stream position (flush) |
+| `BLANK` | (in-band) show a black picture |
+| `FLUSH <timeout-ms> <pos> <frames>` | wait until data up to `pos` has arrived and been played; reply `RESULT <token> <buffers left>` (0 = drained) |
+| `SYNC` | reply `RESULT <token> 1` once all previous messages have been processed |
+| `TOKEN <n>` | token for the next `RESULT` |
+| `GETSTC` | reply `STC <pts>` (used by VDR to time DVB subtitles drawn via the OSD) |
+| `VOLUME <0-100> [SW]` | volume (SW = software volume) |
+| `AUDIODELAY <ms>` | audio delay |
+| `DEINTERLACE <method>` | deinterlacer (`none` = off) |
+| `OSDCMD` + binary | OSD command (below) |
+| `GRAB <JPEG\|PNM> <quality> <w> <h>` | screenshot request |
+| `PLAYFILE`, `GETPOS`, `GETLENGTH`, `GETAUTOPLAYSIZE`, `SEEK` | media player (plays files from the server via HTTP); vdr-mpvfe answers `RESULT <token> -1` (not supported) |
+| `CONFIG END` | end of the configuration block |
+| `AUDIOCOMPRESSION`, `AUDIOSURROUND`, `SPEAKERS`, `EQUALIZER`, `POST`, `OVERSCAN`, `VIDEO_PROPERTIES`, `SCR`, `HDMODE`, `CLEAR`, `MASTER`, `AUDIOSTREAM`, `SPUSTREAM`, `SUBSTREAM`, ... | xine specific settings, ignored by vdr-mpvfe |
+
+## OSD commands
+
+After the line `OSDCMD\r\n` follow a header, an optional palette and optional
+bitmap data:
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | header size (≥ 60, currently 62) |
+| 1 | 1 | command |
+| 2 | 1 | window handle |
+| 3 | 1 | layer |
+| 4 | 8 | pts |
+| 12 | 4 | delay_ms |
+| 16 | 2+2+2+2 | x, y, w, h |
+| 24 | 4 | datalen |
+| 28 | 4 | num_rle |
+| 32 | 8 | data present (pointer value on the server, ≠ 0 means present) |
+| 40 | 4 | colors |
+| 44 | 8 | palette present (≠ 0) |
+| 52 | 2×4 | dirty area x1, y1, x2, y2 |
+| 60 | 1 | flags (0x01 YUV palette, 0x02 refresh, 0x04 unscaled, 0x08 unscaled low-res, 0x10 top layer) |
+| 61 | 1 | scaling |
+
+Then `colors × 4` palette bytes (if present) and `datalen` data bytes (if
+present).
+
+Commands: 0 Nop, 1 Size (OSD reference size w×h, e.g. 1280×720),
+2 Set_RLE, 5 Close (ignore when the refresh flag is set), 7 Commit, 8 Flush,
+9 VideoWindow, 10 Set_HDMV, 11 Set_LUT8, 12 Set_ARGB, 13 Set_ARGBRLE.
+Set commands create or replace window `wnd` at (x, y) with size w×h.
+
+Palette entries are 4 bytes: `g, b, r, alpha` for RGB palettes and
+`cb, cr, y, alpha` (BT.601) when flag 0x01 is set.
+
+Bitmap formats:
+
+* **Set_RLE** (network RLE): elements of `[len][color]`; `len` is one byte
+  (< 0x80) or two bytes with the top bit set (15 bit); `color` is a palette
+  index. Runs fill the bitmap in raster order.
+* **Set_HDMV** (Blu-ray PG RLE of a LUT8 image; the server converts LUT8
+  OSDs to this): a non-zero byte is one pixel of that color. `00` starts a
+  code: next byte `b`: bit 7 = colored run (color byte follows the length),
+  bit 6 = 14-bit length (second byte follows), bits 0-5 = length;
+  `00 00` = end of line.
+* **Set_ARGBRLE**: a non-zero first byte means a plain 32-bit pixel
+  `A R G B`. `00` starts a code with the same length encoding as HDMV;
+  bit 7 set = run of the following 32-bit color, clear = transparent run,
+  `00 00` = end of line. Fully transparent pixels may have any color bits.
+
+## References
+
+* xineliboutput sources: `frontend_svr.c` (server), `xine_input_vdr.c`
+  (client), `tools/osd_command.h`, `tools/rle.c`, `tools/vdrdiscovery.c`
+* vdr-mpvfe: `src/core/` implements everything above and is unit tested.
