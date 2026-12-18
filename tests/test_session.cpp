@@ -15,7 +15,7 @@ struct FakePlayer : IPlayer {
   int restarts = 0;
   double speed = 1;
   bool pes = false;
-  bool trick = false, iframes = false, iframe_audio = false, still = false, live = false,
+  bool trick = false, iframes = false, iframe_audio = false, live = false,
        deint = false;
   int volume = -1, delay = 0, audio_pid = -1, osd_changes = 0, drain_result = 0;
   int64_t stc_value = 900000;
@@ -41,7 +41,6 @@ struct FakePlayer : IPlayer {
     iframes = i;
     iframe_audio = a;
   }
-  void set_still(bool s) override { still = s; }
   void end_stream(uint64_t g) override { ended.push_back(g); }
   void set_live(bool l) override { live = l; }
   void set_volume(int v) override { volume = v; }
@@ -590,4 +589,57 @@ TEST(session_trick_play_without_matching_passthrough_has_no_audio)
     CHECK_EQ(audio_pts(f.player.data, &frames_ok).size(), size_t(3));
     CHECK(frames_ok);
   }
+}
+
+TEST(session_still_picture_ends_stream_after_the_picture)
+{
+  // VDR's Goto while paused (xineliboutput StillPicture): STILL 1 comes
+  // before the picture, FLUSH after it. Ending the stream at STILL 1 left
+  // mpv an empty stream (black screen); end it once the picture is in.
+  Fixture f;
+  f.frame(0, psi_header());
+  f.s.handle_line("TRICKSPEED 0");
+  f.s.handle_line("TRICKSPEED 1");
+  f.s.handle_line("DISCARD 376 0");
+  f.s.handle_line("STILL 0");
+  f.s.handle_line("TRICKSPEED 1");
+  f.s.handle_line("STILL 1");
+  CHECK(f.player.ended.empty());
+  auto now = std::chrono::steady_clock::now();
+  f.s.tick(now + std::chrono::seconds(2));  // nothing received yet: left alone
+  CHECK(f.player.ended.empty());
+  uint64_t pos = 376;
+  for (int i = 0; i < 3; i++) {
+    std::vector<uint8_t> p = psi_header(), v = video_pes(900000);
+    p.insert(p.end(), v.begin(), v.end());
+    f.frame(pos, p);
+    pos += p.size();
+  }
+  CHECK(f.player.ended.empty());
+  CHECK_EQ(f.player.speed, 1.0);
+  f.s.handle_line("FLUSH 60 " + std::to_string(pos) + " 0");
+  CHECK_EQ(f.player.ended.size(), size_t(1));
+  CHECK_EQ(f.player.ended[0], f.player.gen);
+  // Play: a new stream that is not ended
+  f.s.handle_line("TRICKSPEED 1");
+  f.s.handle_line("DISCARD " + std::to_string(pos) + " 0");
+  f.s.handle_line("STILL 0");
+  f.frame(pos, video_pes(903600));
+  f.s.handle_line("FLUSH 60 " + std::to_string(pos + 188) + " 0");
+  f.s.tick(std::chrono::steady_clock::now() + std::chrono::seconds(2));
+  CHECK_EQ(f.player.ended.size(), size_t(1));
+}
+
+TEST(session_still_picture_without_flush_ends_when_data_stops)
+{
+  Fixture f;
+  f.frame(0, psi_header());
+  f.s.handle_line("DISCARD 376 0");
+  f.s.handle_line("STILL 1");
+  f.frame(376, video_pes(900000));
+  auto now = std::chrono::steady_clock::now();
+  f.s.tick(now + std::chrono::milliseconds(100));
+  CHECK(f.player.ended.empty());
+  f.s.tick(now + std::chrono::milliseconds(Session::kTrickIdleMs + 50));
+  CHECK_EQ(f.player.ended.size(), size_t(1));
 }

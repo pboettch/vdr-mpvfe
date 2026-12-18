@@ -83,6 +83,22 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   recording within seconds, dropped what did not fit ("Packet corrupt" in mpv) and dropped the
   client after ~1000 overflows (`backgroundwriter.c`). A client cannot repair that. A client
   connecting sees the mode in the `LIVE 0/1` line of its handshake.
+- **Replay jumps: keys 1/3 and Green/Yellow** (VDR 2.6.9 `menu.c`, `dvbplayer.c`). 1 and 3
+  are `kMarkSkipBack/Forward`: adaptive skip (`AdaptiveSkipInitial` seconds; halved on a
+  direction change unless `AdaptiveSkipTimeout` is 0, as on the test server, 15 s) via
+  `MarkMove` -> `Goto(SkipFrames(n), !Play)`. Green/Yellow are `SkipSeconds` (60 s), which
+  always plays on, also when paused. Both start from `FindIndex(DeviceGetSTC())`, so the
+  position the client reports decides where a jump starts. Paused, `Goto` shows a still
+  picture (`DeviceStillPicture`, sequence in protocol.md) and puts only that frame into
+  `cPtsIndex`: further jumps from a still never depend on the reported position.
+- **Replay to a remote client is paced only by TCP backpressure**: without a local frontend
+  the plugin's `Poll` checks the writer queues (2 MB per client, `cTcpWriter`) and nothing
+  else, and the client buffers up to 8 MiB. So right after a jump VDR hands out (and puts
+  into `cPtsIndex`) many seconds of the recording before the first picture is on screen,
+  and a position that is stale or wrong in that time picks a frame far from the one shown.
+  `GetSTC` waits 300 ms (`REMOTE_STC_TIMEOUT`) and then gives VDR -1, as a 32 bit PTS
+  0xFFFFFFFF: `FindIndex` then picks the frame closest to that by rollover distance, the
+  first or the last one handed out depending on the recording's PTS range.
 - **On connect the server re-sends only part of an open menu** (whatever it redraws next).
   vdr-sxfe gets the same; not a client problem.
 - **True-colour OSDs are partial updates.** VDR skins redraw only the changed lines (e.g. two
@@ -185,7 +201,20 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   connection after ~10 s; with reconnect the client was dropped every ~10 s while mpv stayed
   stalled.
 
+- **A still picture needs the end of the stream to be shown**: `STILL 1` arrives before the
+  picture, and ending the stream there (as the client did) gave mpv an empty stream: a
+  black screen after every jump in a paused replay. The session ends it at the `FLUSH` that
+  follows the picture (or after 0.5 s without data); mpv shows the first of the three
+  copies and drops the others ("Invalid video timestamp", same PTS).
+
 ## Window and desktop
+
+- **mpv keeps the cursor visible over an input section's mouse area**: a section enabled by
+  `enable-section` covers the whole window unless the command gets `allow-hide-cursor`
+  (mpv 0.40 `input.c`, `mp_input_get_mouse_event_counter`), so `cursor-autohide` never
+  fired and the pointer stayed on the fullscreen picture. mpv's x11 output also hides the
+  cursor only in a window that has the focus (`vo_update_cursor`): on Xvfb without a window
+  manager the test gives the window the focus itself.
 
 - **vdr-sxfe quits on Escape** (in remote mode), so users map VDR's Back to BackSpace;
   vdr-mpvfe does the same.

@@ -66,6 +66,7 @@ void Session::reset()
     need_psi_       = false;
     player_pes_     = false;
     last_stc_       = -1;
+    still_          = false;
     push_until_     = {};
     player_.set_stream_format(false);
     audio_pid_      = -1;
@@ -298,6 +299,18 @@ void Session::handle_line(const std::string &line)
         break;
       std::this_thread::sleep_for(std::chrono::milliseconds(3));
     }
+    {
+      // still picture (VDR's Goto while paused): STILL 1 comes before the
+      // picture and FLUSH after it; end the stream now that it is in, so
+      // that mpv shows it (it holds the last picture back until more data
+      // follows, and none will)
+      std::lock_guard<std::mutex> lk(mutex_);
+      if (still_ && stream_started_ && ended_gen_ != gen_) {
+        ended_gen_ = gen_;
+        log(2, "still picture complete: ending the stream to show it");
+        player_.end_stream(gen_);
+      }
+    }
     auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
                     deadline - std::chrono::steady_clock::now()).count();
     int r = player_.drain(int(std::max<int64_t>(5, left)));
@@ -308,8 +321,11 @@ void Session::handle_line(const std::string &line)
       apply_trick_speed(i1, line.find("Back") != std::string::npos);
 
   } else if (starts_with(line, "STILL ")) {
-    if (std::sscanf(line.c_str() + 6, "%d", &i1) == 1)
-      player_.set_still(i1 != 0);
+    // xineliboutput's StillPicture: STILL 1, the picture (three times), FLUSH
+    if (std::sscanf(line.c_str() + 6, "%d", &i1) == 1) {
+      std::lock_guard<std::mutex> lk(mutex_);
+      still_ = i1 != 0;
+    }
 
   } else if (starts_with(line, "LIVE ")) {
     if (std::sscanf(line.c_str() + 5, "%d", &i1) == 1) {
@@ -500,13 +516,13 @@ void Session::handle_frame(DataFrame &&f)
 void Session::tick(std::chrono::steady_clock::time_point now)
 {
   std::lock_guard<std::mutex> lk(mutex_);
-  if (!retime_.active() || !stream_started_ || ended_gen_ == gen_)
+  if (!(retime_.active() || still_) || !stream_started_ || ended_gen_ == gen_)
     return;
   if (now - last_data_ < std::chrono::milliseconds(kTrickIdleMs))
     return;
   ended_gen_ = gen_;
-  log(2, "no trick play data for " + std::to_string(kTrickIdleMs) +
-             " ms: ending the stream to show the last pictures");
+  log(2, std::string("no ") + (still_ ? "still picture" : "trick play") + " data for " +
+             std::to_string(kTrickIdleMs) + " ms: ending the stream to show the last pictures");
   player_.end_stream(gen_);
 }
 

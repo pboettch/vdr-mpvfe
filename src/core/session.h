@@ -44,7 +44,6 @@ public:
   // `iframe_audio`: then the session adds silent frames to the selected
   // track (passthrough, see SilentAudio) and it stays selected.
   virtual void set_playback(double speed, bool trick, bool iframes, bool iframe_audio) = 0;
-  virtual void set_still(bool still) = 0;
   // End stream generation `gen` once its queued data has been played: the
   // demuxer and decoder then hand out the pictures they still hold, and
   // the last one stays on screen.
@@ -102,8 +101,8 @@ public:
     uint64_t frames = 0, bytes = 0, dropped = 0, discards = 0, osd_cmds = 0;
     uint64_t stc_polls = 0, stc_pushes = 0;
   };
-  // Call regularly (every ~200 ms). In I-frame trick play, ends the
-  // player's stream when the server has sent nothing for kTrickIdleMs:
+  // Call regularly (every ~200 ms). In I-frame trick play and still mode,
+  // ends the player's stream when the server has sent nothing for kTrickIdleMs:
   // the demuxer and mpv hold back the last pictures until more data
   // follows, which never comes at the start or end of a recording, where
   // VDR waits for the frontend to report the last picture (lessons.md).
@@ -160,6 +159,7 @@ private:
   TsPsiCache psi_;
   TsRetimer  retime_;             // I-frame trick mode timestamps
   bool       iframe_mode_ = false;  // last set_playback(..., iframes)
+  bool       still_       = false;  // STILL 1: one picture follows (paused + jump)
   SilentAudio silent_;            // silence for passthrough in trick play
   std::string passthrough_;
   std::chrono::steady_clock::time_point last_data_{};  // last stream data

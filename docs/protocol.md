@@ -102,7 +102,7 @@ does not use it.
 | `NOVIDEO 0\|1` | audio-only (radio) channel |
 | `LIVE 0\|1` | live TV (stream arrives in real time) vs. replay (server is flow controlled by the client) |
 | `TRICKSPEED <n> [Backwards]` | 0 = pause, ±1 = normal, n > 1 = slow motion (1/n), n < -1 = fast (every n'th frame / n× speed), `Backwards` = I-frames in reverse order |
-| `STILL 0\|1` | still picture mode |
+| `STILL 0\|1` | still picture mode. A still picture (VDR's `Goto` while paused, e.g. keys 1/3 in a paused replay) comes as `TRICKSPEED 1`, `DISCARD`, `STILL 0`, `TRICKSPEED 1`, `STILL 1`, `SYNC`, then the frame (PAT, PMT, video; a TS recording keeps its PTS, PES gets PTS 0) three times on the data channel, then `FLUSH 60 <pos> 0`: the picture is complete once the FLUSH position has arrived |
 | `DISCARD <pos> <frames>` | flush: drop everything buffered and all data with stream position `< pos` (channel switch, seek, mode change). Sent on the control channel and in-band; apply once |
 | `STREAMPOS <pos>` | set the stream position (flush) |
 | `BLANK` | (in-band) show a black picture |

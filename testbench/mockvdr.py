@@ -15,6 +15,8 @@ Keys (XKeySym names as sent by vdr-sxfe / vdr-mpvfe, or direct VDR keys):
     m / Menu        toggle the menu          Up, Down, Return / Ok  navigate
     Prior / Next    channel up / down        p / Pause              pause
     a / Audio       next audio track         i / Info               info bar
+    1 / 3           skip back / forward (--skip; when paused: still picture)
+    F2 / F3         Green / Yellow: skip back / forward and play
 Every received message is logged as a JSON line (--log) for automated tests.
 """
 
@@ -261,6 +263,15 @@ class MockVdr:
         self.stc_event = threading.Event()
         self.last_stc = None
         self.poll_until = 0
+        # replay positioning (cDvbPlayer): cPtsIndex holds the frames handed
+        # to the device since the last Empty(), as (32 bit PTS, keyframe);
+        # VDR hands frames out as fast as the client takes them, so after a
+        # jump it runs --read-ahead seconds ahead of the picture
+        self.pts_index = []
+        self.last_found = 0
+        self.still = False        # pmStill: one picture shown (paused + skip)
+        self.still_idx = 0
+        self.burst = 0.0          # seconds to send at once (read-ahead)
 
     # ---------------------------------------------------------- logging
     def event(self, kind, **kw):
@@ -371,7 +382,7 @@ class MockVdr:
         if line == "CONFIG":
             for l in CONFIG_LINES:
                 if l.startswith("LIVE"):
-                    l = "LIVE 0" if self.mark else "LIVE 1"  # replay
+                    l = "LIVE 0" if self.mark or self.args.replay else "LIVE 1"
                 if l.startswith("TRICKSPEED"):
                     l = "TRICKSPEED %d" % (0 if self.paused else -1)
                 c.send(l)
@@ -478,10 +489,13 @@ class MockVdr:
                         self.trick_idx = nxt
                     data = b""
                     wait = 0.25
-                elif self.paused:
+                elif self.paused or self.still:
                     data = b""
                     wait = 0.02
                 else:
+                    if self.burst:
+                        t_next = time.monotonic() - self.burst
+                        self.burst = 0.0
                     offset = self.offset
                     if (self.mark and self.cur == 0 and not self.mark_armed and
                             offset >= self.mark[1] - PLAYER_BUF):
@@ -495,6 +509,9 @@ class MockVdr:
                         self.send_data(self.pos, ch.header)
                         self.pos += len(ch.header)
                     data = ch.data[offset:offset + chunk]
+                    for i, (kpts, koff) in enumerate(ch.keyframes):
+                        if offset <= koff < offset + len(data):
+                            self.pts_index.append((kpts & 0xffffffff, i))
                     offset += len(data)
                     self.offset = offset
                     apids = ch.audio_pids
@@ -519,7 +536,7 @@ class MockVdr:
             delay = t_next - time.monotonic()
             if delay > 0:
                 time.sleep(delay)
-            elif delay < -1:
+            elif delay < -1 - self.args.read_ahead:
                 t_next = time.monotonic()
 
     def switch_channel(self, delta):
@@ -547,6 +564,8 @@ class MockVdr:
         "XKeySym XF86AudioForward": "FastFwd", "FastFwd": "FastFwd",
         "XKeySym XF86AudioRewind": "FastRew", "FastRew": "FastRew",
         "XKeySym XF86AudioPlay": "Play", "Play": "Play",
+        "XKeySym 1": "1", "1": "1", "XKeySym 3": "3", "3": "3",
+        "XKeySym F2": "Green", "Green": "Green", "XKeySym F3": "Yellow", "Yellow": "Yellow",
     }
 
     def on_key(self, key):
@@ -568,6 +587,8 @@ class MockVdr:
             self.switch_channel(1)
         elif k == "Channel-":
             self.switch_channel(-1)
+        elif k == "Pause" and self.still:
+            threading.Thread(target=self.play, daemon=True).start()  # Pause() = Play()
         elif k == "Pause":
             self.toggle_pause()
         elif k in ("FastFwd", "FastRew"):
@@ -576,6 +597,13 @@ class MockVdr:
                              args=(1 if k == "FastFwd" else -1,)).start()
         elif k == "Play" and self.trick:
             threading.Thread(target=self.resume_play, daemon=True).start()
+        elif k == "Play" and (self.still or self.paused):
+            threading.Thread(target=self.play, daemon=True).start()
+        elif k in ("1", "3", "Green", "Yellow") and not self.trick:
+            # VDR's main thread asks the STC: not on this thread
+            fn = self.mark_move if k in ("1", "3") else self.skip_seconds
+            threading.Thread(target=fn, daemon=True,
+                             args=(-1 if k in ("1", "Green") else 1,)).start()
         elif k == "Audio":
             self.next_audio()
         elif k == "Info":
@@ -665,6 +693,119 @@ class MockVdr:
             self.offset = ch.keyframes[idx][1]
             self.poll_until = time.time() + 2
         self.event("resume", stc=stc, pts=ch.keyframes[idx][0])
+
+    # ---------------------------------------------------------- replay jumps
+    def find_index(self, stc):
+        """cPtsIndex::FindIndex: the frame handed out since the last
+        Empty() whose 32 bit PTS is closest to the STC (with rollover);
+        the last result when nothing was handed out."""
+        if not self.pts_index:
+            return self.last_found
+        pts = (stc if stc is not None else 0) & 0xffffffff
+        best, idx = None, self.last_found
+        for p, i in self.pts_index:
+            d = abs(p - pts)
+            if d > 0x7fffffff:
+                d = 0xffffffff - d
+            if best is None or d < best:
+                best, idx = d, i
+        self.last_found = idx
+        return idx
+
+    def empty(self):
+        """cDvbPlayer::Empty() -> cXinelibDevice::Clear(): TrickSpeed(-1)
+        (TRICKSPEED 1 when paused), DISCARD, STILL 0."""
+        self.pts_index = []
+        if self.paused or self.still:
+            self.broadcast("TRICKSPEED 1")
+        self.clear()
+        self.broadcast("STILL 0")
+
+    def keyframe_near(self, idx, seconds):
+        """SkipFrames()/GetNextIFrame(): the keyframe `seconds` away, searching
+        forward for a forward skip and backward for a backward one."""
+        kf = self.channels[self.cur].keyframes
+        target = kf[idx][0] + seconds * 90000
+        if seconds > 0:
+            later = [i for i, k in enumerate(kf) if k[0] >= target]
+            return later[0] if later else idx
+        earlier = [i for i, k in enumerate(kf) if k[0] <= target]
+        return earlier[-1] if earlier else 0
+
+    def mark_move(self, direction):
+        """Keys 1 / 3 (kMarkSkipBack/Forward, adaptive skip with reset
+        timeout 0): cReplayControl::MarkMove -> Goto(SkipFrames(n), !Play).
+        Paused, Goto shows a still picture (cXinelibDevice::StillPicture)."""
+        stc = self.get_stc()
+        with self.lock:
+            ch = self.channels[self.cur]
+            cur = self.find_index(stc)
+            idx = self.keyframe_near(cur, direction * self.args.skip)
+            still = self.paused or self.still
+            self.event("skip", key="1" if direction < 0 else "3", stc=stc, from_pts=ch.keyframes[cur][0],
+                       to_pts=ch.keyframes[idx][0], still=still)
+            self.empty()
+            if still:
+                self.still_picture(idx)
+            else:
+                self.offset = ch.keyframes[idx][1]
+                self.burst = self.args.read_ahead
+        if still:
+            threading.Thread(target=self.check_still, daemon=True, args=(idx,)).start()
+
+    def still_picture(self, idx):
+        """cXinelibDevice::StillPicture for a TS recording: ResumeOutput
+        (TRICKSPEED 1), STILL 1, SYNC, the frame (PAT, PMT, video) three
+        times with its PTS, then FLUSH; VDR puts the frame into cPtsIndex."""
+        ch = self.channels[self.cur]
+        self.broadcast("TRICKSPEED 1")
+        self.broadcast("STILL 1")
+        self.broadcast("SYNC")
+        frame = ch.header + ch.iframe(idx)
+        for _ in range(3):
+            self.send_data(self.pos, frame)
+            self.pos += len(frame)
+        self.broadcast("FLUSH 60 %d 0" % self.pos)
+        self.paused = False
+        self.still = True
+        self.still_idx = idx
+        self.pts_index = [(ch.keyframes[idx][0] & 0xffffffff, idx)]
+
+    def check_still(self, idx):
+        """Not VDR: asks the client what it shows a while after a still."""
+        time.sleep(1.5)
+        stc = self.get_stc()
+        self.event("still_shown", stc=stc, pts=self.channels[self.cur].keyframes[idx][0])
+
+    def skip_seconds(self, direction):
+        """Green / Yellow: cDvbPlayer::SkipSeconds -> Empty(), continue at
+        the keyframe `--skip` seconds away and Play() (also when paused)."""
+        stc = self.get_stc()
+        with self.lock:
+            ch = self.channels[self.cur]
+            cur = self.find_index(stc)
+            idx = self.keyframe_near(cur, direction * self.args.skip)
+            self.event("skip", key="Green" if direction < 0 else "Yellow", stc=stc,
+                       from_pts=ch.keyframes[cur][0], to_pts=ch.keyframes[idx][0], still=False)
+            self.empty()
+            self.paused = self.still = False
+            self.offset = ch.keyframes[idx][1]
+            self.burst = self.args.read_ahead
+
+    def play(self):
+        """Play (or Pause) while paused or showing a still: from a still,
+        Empty() and continue after the still frame; DevicePlay sends
+        TRICKSPEED 1 (StillPicture left the device's speed at 0)."""
+        with self.lock:
+            ch = self.channels[self.cur]
+            if self.still:
+                self.empty()
+                self.still = False
+                self.offset = ch.keyframes[self.still_idx][1]
+                self.burst = self.args.read_ahead
+            self.paused = False
+            self.broadcast("TRICKSPEED 1")
+        self.event("play")
 
     def toggle_pause(self):
         self.paused = not self.paused
@@ -767,6 +908,13 @@ def main():
     ap.add_argument("--last-mark", type=float,
                     help="replay with a last cut mark this many seconds into the first "
                          "channel, VDR 2.8 with 'Pause at last mark'")
+    ap.add_argument("--replay", action="store_true",
+                    help="replay mode (LIVE 0) instead of live TV")
+    ap.add_argument("--read-ahead", type=float, default=0.0,
+                    help="seconds of stream sent at once after a jump, as VDR does in "
+                         "replay (it hands frames out as fast as the client takes them)")
+    ap.add_argument("--skip", type=float, default=15.0,
+                    help="skip distance of keys 1/3 and Green/Yellow in seconds")
     args = ap.parse_args()
     MockVdr(args).serve()
 

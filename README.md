@@ -52,6 +52,9 @@ on the VDR machine itself always wins). With `vdr-sxfe` there, replay
 resumed up to ~25 s away from the picture shown, or where trick play
 started; with vdr-mpvfe as the only frontend it resumes within a second.
 
+Skipping back with 1 (or Green) during replay was reported to jump forward
+at times on a real VDR (2.6.9, an H.264 recording); not reproduced yet.
+
 Fast rewind into the start of an HD recording: VDR sends the last pictures
 it has buffered very slowly once it reaches the start, so replay continues
 after about 4.5 s from the earliest picture it has sent, which can be ~20 s
@@ -209,9 +212,12 @@ ctest --test-dir build --output-on-failure
   last pictures trickle in, and replay up to the last cut mark over a
   link with 40 ms round trip time (VDR 2.8 polling), and that
   `--passthrough` hands E-AC-3 to the audio output as IEC 61937 bursts
-  and keeps that output open through fast forward/rewind. The HD test
-  channel uses open GOPs (non-IDR keyframes) like
-  broadcasts. Needs Python 3, Pillow and ffmpeg.
+  and keeps that output open through fast forward/rewind, that jumps in
+  a paused replay (keys 1/3) show VDR's still picture and Play continues
+  from there, and, on Xvfb, that the mouse pointer hides over the
+  fullscreen window. The HD test channel uses open GOPs (non-IDR
+  keyframes) like broadcasts. Needs Python 3, Pillow and ffmpeg; Xvfb
+  for the pointer check (skipped without it).
 
 The mock server is also handy for development without a VDR:
 

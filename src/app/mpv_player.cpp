@@ -177,7 +177,10 @@ void MpvPlayer::setup_input()
   int r = mpv_command(mpv_, def);
   if (r < 0)
     log(0, std::string("define-section failed: ") + mpv_error_string(r));
-  const char *en[] = {"enable-section", "vdrfe", nullptr};
+  // mpv treats an enabled section as a mouse area covering the whole window
+  // and keeps the cursor visible over it (cursor-autohide never fires)
+  // unless the section allows hiding it
+  const char *en[] = {"enable-section", "vdrfe", "allow-hide-cursor", nullptr};
   mpv_command(mpv_, en);
 }
 
@@ -426,12 +429,6 @@ void MpvPlayer::set_playback(double speed, bool trick, bool iframes, bool iframe
   apply_mute();
   log(2, "playback speed " + std::to_string(speed) + (trick ? " (trick)" : "") +
              (iframes ? " I-frames" : ""));
-}
-
-void MpvPlayer::set_still(bool still)
-{
-  if (still)
-    buffer_.set_eof(buffer_.generation());
 }
 
 void MpvPlayer::set_live(bool live)

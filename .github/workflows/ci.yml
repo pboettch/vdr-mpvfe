@@ -17,7 +17,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ pkg-config libmpv-dev ffmpeg python3 python3-pil fonts-dejavu-core
+            cmake ninja-build g++ pkg-config libmpv-dev ffmpeg python3 python3-pil fonts-dejavu-core xvfb
       - name: Configure
         run: cmake -S . -B build -G Ninja -DVDRFE_SANITIZE=${{ matrix.sanitize }}
       - name: Build

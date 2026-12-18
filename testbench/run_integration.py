@@ -20,15 +20,20 @@ the mock server, drives it with scripted key presses and checks the result:
     bursts (S/PDIF / HDMI bitstream), not decoded
   * --passthrough with fast forward/rewind: silent frames keep the audio
     output open through trick play (no close and reopen)
+  * paused replay, keys 1 / 3: the still picture VDR sends is shown, and
+    Play continues from there
+  * fullscreen on Xvfb: the mouse pointer is hidden after a second
   * Escape closes the client (as vdr-sxfe); with --no-hotkeys it goes to VDR
 
 Usage: run_integration.py <vdr-mpvfe binary> [media dir]
 """
 
+import ctypes.util
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -265,6 +270,73 @@ def check_escape(client, media, work, hotkeys):
     print("%s: ok (%.1f s)" % (name, took))
 
 
+def check_still_skip(client, media, work):
+    """Paused replay, keys 1 / 3: VDR jumps and shows a single still
+    picture (STILL 1, the picture three times, FLUSH). The client must show
+    it (and report its position), then play on from there with Play."""
+    mock, port, mock_log = start_mock(media, work, "still", ["--replay", "--skip", "5"])
+    try:
+        global CLIENT_LOG
+        CLIENT_LOG = os.path.join(work, "still-client.log")
+        with open(CLIENT_LOG, "w") as log:
+            rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
+                                  "-vv", "--no-reconnect", "--exit-after", "21",
+                                  "--script-keys",
+                                  "sleep:6000,p,sleep:800,1,sleep:2500,1,sleep:2500,3,"
+                                  "sleep:2500,PLAY,sleep:2500"]
+                                 + os.environ.get("VDRFE_ARGS", "").split(),
+                                 stdout=log, stderr=subprocess.STDOUT, timeout=60)
+    finally:
+        mock.terminate()
+        mock.wait()
+    if rc != 0:
+        fail("still: client exit code %d" % rc)
+    events = [json.loads(l) for l in open(mock_log)]
+    shown = [e for e in events if e["ev"] == "still_shown"]
+    if len(shown) != 3:
+        fail("still: %d still pictures, expected 3" % len(shown))
+    for e in shown:
+        if e["stc"] is None or abs(e["stc"] - e["pts"]) > 3600:
+            fail("still: picture at pts %d not shown (client reports %s)" % (e["pts"], e["stc"]))
+    if not any(e["ev"] == "play" for e in events):
+        fail("still: Play not handled")
+    lines = open(CLIENT_LOG, errors="replace").read().splitlines()
+    after = lines[[i for i, l in enumerate(lines) if "key PLAY" in l][-1]:]
+    pos = [float(m.group(1)) for l in after for m in [re.search(r"status: pos ([-0-9.]+)", l)] if m]
+    if len(pos) < 2 or pos[-1] < 1 or pos[-1] - max(pos[0], 0) < 1:
+        fail("still: replay did not continue after Play: %s" % pos)
+    print("still: ok (3 still pictures shown, replay continued at %.1f s)" % pos[-1])
+
+
+def check_cursor_hidden(client, media, work):
+    """Fullscreen on an X server (Xvfb): the mouse pointer disappears after
+    cursor-autohide (1 s) like in mpv. Skipped without Xvfb."""
+    if not shutil.which("xvfb-run") or not ctypes.util.find_library("Xfixes"):
+        print("cursor: skipped (needs xvfb-run and libXfixes)")
+        return
+    mock, port, mock_log = start_mock(media, work, "cursor")
+    try:
+        global CLIENT_LOG
+        CLIENT_LOG = os.path.join(work, "cursor-client.log")
+        script = ('%s 127.0.0.1:%s --vo=x11 --ao=null --fullscreen -v --no-reconnect '
+                  '--exit-after 7 %s > %s 2>&1 & sleep 2.5; %s -I %s 2.5; wait' %
+                  (client, port, os.environ.get("VDRFE_ARGS", ""), CLIENT_LOG,
+                   sys.executable, os.path.join(HERE, "x11_cursor.py")))
+        out = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 800x600x24",
+                              "sh", "-c", script], capture_output=True, text=True,
+                             timeout=60).stdout
+    finally:
+        mock.terminate()
+        mock.wait()
+    m = re.search(r"window 0x([0-9a-f]+) cursor .* visible pixels (\d+)", out)
+    if not m or m.group(1) == "0":
+        fail("cursor: no client window under the pointer: %r" % out)
+    if int(m.group(2)) != 0:
+        fail("cursor: the mouse pointer stays visible over the fullscreen window (%s)"
+             % out.strip())
+    print("cursor: ok (hidden after cursor-autohide)")
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
@@ -416,6 +488,8 @@ def main():
     check_last_mark_slow_link(client, media, work)
     check_passthrough(client, media, work)
     check_passthrough_trick(client, media, work)
+    check_still_skip(client, media, work)
+    check_cursor_hidden(client, media, work)
     check_escape(client, media, work, hotkeys=True)
     check_escape(client, media, work, hotkeys=False)
 

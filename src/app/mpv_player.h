@@ -49,7 +49,6 @@ public:
   uint64_t restart_stream(const std::vector<uint8_t> &prefix) override;
   bool     write(uint64_t gen, const uint8_t *data, size_t len) override;
   void     set_playback(double speed, bool trick, bool iframes, bool iframe_audio) override;
-  void     set_still(bool still) override;
   void     end_stream(uint64_t gen) override { buffer_.set_eof(gen); }
   void     set_live(bool live) override;
   void     set_volume(int percent) override;
