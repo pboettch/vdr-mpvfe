@@ -231,6 +231,17 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   vdr-sxfe at a negative offset to hide its title bar get that with `--no-border`: KWin puts a
   borderless window right below its top panel.
 
+## Building
+
+- **Homebrew's pkg-config gives libmpv's version but no flags**: `mpv.pc` lists `libarchive`
+  in `Requires.private`, and Homebrew's libarchive is keg-only, so its `.pc` is not on the
+  search path. `pkg_check_modules` still sets `MPV_FOUND` (from `--modversion`), but with
+  empty include and link flags, and the build fails on `mpv/client.h`. CMake uses the
+  pkg-config result only when it has libraries, else it searches `/opt/homebrew` and
+  `/usr/local`.
+- **MSG_NOSIGNAL and SIGPIPE on macOS**: older SDKs lack `MSG_NOSIGNAL`; `SO_NOSIGPIPE` on
+  the socket is the macOS way to keep a write to a closed connection from raising SIGPIPE.
+
 ## Testing
 
 - **Before blaming the client for picture distortions in a replay, read the recording's

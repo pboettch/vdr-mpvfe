@@ -64,7 +64,10 @@ if(VDRFE_BUILD_CLIENT)
   if(PkgConfig_FOUND AND NOT WIN32)
     pkg_check_modules(MPV IMPORTED_TARGET mpv>=2.2)
   endif()
-  if(MPV_FOUND)
+  # Homebrew (macOS): mpv.pc requires libarchive, which is keg-only and so
+  # not on the pkg-config path. pkg-config then reports mpv's version but no
+  # flags, and MPV_FOUND is set with nothing to link: search instead.
+  if(MPV_FOUND AND MPV_LINK_LIBRARIES)
     set(VDRFE_MPV_TARGET PkgConfig::MPV)
   else()
     # e.g. Windows with the mpv-dev package: -DMPV_DIR=C:/mpv-dev,
