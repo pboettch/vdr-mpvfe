@@ -62,7 +62,9 @@ frames:
 
 The primary stream is MPEG-TS with VDR ≥ 1.7 (PES for old servers or the
 media player). The first frame after connecting has `pos` 0 and holds the
-current PAT and PMT.
+current PAT and PMT, when the server has them: with VDR 2.8 live TV the
+plugin drops them at every channel switch, and the stream then has none
+(docs/lessons.md).
 
 VDR forwards **only the selected audio track**, but the PMT lists all of
 them, so a demuxer that waits for data on every PMT stream stalls. Players

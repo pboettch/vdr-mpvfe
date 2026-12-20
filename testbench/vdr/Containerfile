@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# A real VDR for the test bench: VDR 2.6.9 (Debian 13) or 2.8.x
+# (apt.vdr-portal.de), the xineliboutput server plugin built against it
+# (Debian's source package), and what the client and its tests need.
+# No DVB hardware: the plugin is VDR's only (primary) device.
+#
+#   podman build -f testbench/vdr/Containerfile --build-arg VDR=2.8 -t vdrfe-vdr28 .
+#   podman build -f testbench/vdr/Containerfile --build-arg VDR=2.6 -t vdrfe-vdr26 .
+#
+# (docker build works the same.) testbench/vdr/run.sh builds and uses them.
+
+FROM debian:trixie
+
+ARG VDR=2.8
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+
+# VDR 2.8 comes from apt.vdr-portal.de, VDR 2.6 from Debian. xineliboutput
+# 2.3.0: Debian 13's source for 2.6, the newer one from experimental (also
+# built against 2.8 elsewhere) for 2.8.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && if [ "$VDR" = 2.8 ]; then \
+      curl -fsSLo /usr/share/keyrings/vdr-portal-archive-keyring.gpg \
+        https://apt.vdr-portal.de/vdr-portal-archive-keyring.gpg \
+   && curl -fsSLo /etc/apt/sources.list.d/vdr-portal.sources \
+        https://apt.vdr-portal.de/vdr-portal-trixie-stable.sources; \
+    elif [ "$VDR" != 2.6 ]; then echo "VDR must be 2.6 or 2.8" >&2; exit 1; fi \
+ && printf 'Types: deb-src\nURIs: http://deb.debian.org/debian\nSuites: trixie experimental\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n' \
+      > /etc/apt/sources.list.d/debian-src.sources \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+      vdr vdr-dev dpkg-dev build-essential pkg-config \
+      cmake ninja-build libmpv-dev ffmpeg python3 python3-pil fonts-dejavu-core procps \
+ && vdr --version | head -1 \
+ && rm -rf /var/lib/apt/lists/*
+
+# The xineliboutput server plugin only: no xine, no local frontends.
+RUN mkdir /src && cd /src \
+ && apt-get update \
+ && if [ "$VDR" = 2.8 ]; then suite=experimental; else suite=trixie; fi \
+ && apt-get source --only-source "vdr-plugin-xineliboutput/$suite" \
+ && cd vdr-plugin-xineliboutput-*/ \
+ && ./configure --disable-libxine --disable-x11 --disable-fb --disable-wayland \
+      --disable-libextractor --disable-libbluray --disable-libcec --disable-dbus-glib-1 \
+      --disable-opengl \
+ && make -j"$(nproc)" \
+ && make install \
+ && ls /usr/lib/vdr/plugins/ \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /work

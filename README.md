@@ -224,6 +224,14 @@ cmake -S . -B build && cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+* Against a real VDR (needs podman or docker; not part of `ctest`):
+  `testbench/vdr/run.sh 2.6` (Debian's VDR 2.6.9) or `2.8` (VDR 2.8 from
+  apt.vdr-portal.de) builds a container with VDR and the xineliboutput
+  server plugin, generates test recordings, starts VDR headless and runs
+  `testbench/run_vdr_tests.py`: replay from SVDRP `PLAY`, picture in real
+  time, VDR's progress display against the picture. Server-side problems
+  are reported as known failures (`VDRFE_STRICT=1` makes them fail). CI
+  runs it for both versions.
 * `unit` — protocol core tests (`build/vdrfe_tests [filter]`), including
   round trips of all OSD codecs, split-point and fuzz tests of the parsers
   and a PAT/PMT capture from a real VDR.

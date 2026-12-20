@@ -151,7 +151,8 @@ How the `cDevice` calls map (VDR 2.8.4 `device.h`):
 | Call | Behaviour |
 |---|---|
 | `SetPlayMode` | `LIVE 0/1` to clients; pacing off for live TV |
-| `PlayTs` / `PlayPes` | queue the data for every client (stream position, generation); remember the PTS of each frame handed out (for PACE and for the answer before the first picture) |
+| `ChannelSwitch` (status) | never drop the cached PAT/PMT or queued data for `n != 0`: with VDR 2.8 the new transfer is attached, and its PAT/PMT sent once, before the status message (2.6: after it); both orders must work. Stopping on `ChannelSwitch(0)` and `Clear` via `SetPlayMode` both come before the new PAT/PMT |
+| `PlayTs` / `PlayPes` | queue the data for every client (stream position, generation); remember the PTS of each frame handed out (for PACE and for the answer before the first picture); keep the current PAT/PMT and send it to clients that connect mid-stream and after every flush |
 | `Poll` | PACE (above); without PACE clients: free queue space, as xineliboutput |
 | `Clear` | new generation, `DISCARD` |
 | `Play` / `Freeze` | `TRICKSPEED 1` / `TRICKSPEED 0`; the clock speed follows |
@@ -187,15 +188,18 @@ points).
 * **Unit tests** of the plugin logic without VDR: clock extrapolation,
   generation filtering, pacing decisions, OSD encoding. The core is kept
   free of VDR headers where possible, like vdr-mpvfe's `src/core`.
-* **Against a real VDR, automated**: VDR runs headless with the plugin as
-  the only (primary) device, no DVB hardware, and a recordings directory
-  with generated test recordings (TS with open GOPs and B-frames, cutting
-  marks, an old PES recording). vdr-mpvfe headless (`--vo=null --ao=null`)
-  connects; SVDRP (`PLAY`, `HITK`, `LSTR`) drives it. The checks of
-  `run_integration.py` run against it: positions after trick play and
-  jumps, still pictures, pause at the last mark, progress display (OSD
-  dumps), plus the slow-link proxy (delay, rate limit, stalls) from the
-  2026-12-20 tests.
+* **Against a real VDR, automated**: exists for xineliboutput
+  (`testbench/vdr/run.sh 2.6|2.8`, also in GitHub CI): VDR runs headless in
+  a container with the plugin as the only (primary) device, no DVB
+  hardware, and generated recordings (SD MPEG-2 and H.264 720p50, open
+  GOPs and B-frames, cutting marks). vdr-mpvfe headless connects; SVDRP
+  (`PLAY`, `HITK`, `LSTR`) drives it; `testbench/run_vdr_tests.py` checks
+  the picture and VDR's progress display (OSD dumps). Its known failures
+  (progress ahead, the 1024-frame limit) are what the new plugin must
+  turn into passes. Still to add: the checks of `run_integration.py`
+  (trick play, jumps, still pictures, pause at the last mark), an old PES
+  recording, the slow-link proxy, and live TV from a looped TS (to cover
+  the 2.8 PAT/PMT loss).
 * **Compatibility**: the same scenarios with vdr-sxfe headless and with
   vdr-mpvfe without extensions.
 * Measured against the old plugin as the baseline: replay speed before the
@@ -204,21 +208,17 @@ points).
 
 ## Getting there
 
-1. **Prototype in a fork of the xineliboutput server** (`device.c`,
-   `frontend_svr.c`): CLOCK and PACE only. Cheapest way to see whether the
-   per-frame polling, the progress display and the slow start at the last
-   mark are solved, on the test VDR, over the slow-link proxy.
-2. **Decide fork or new plugin** from that: if the fork stays small and
-   readable, continue there (remove the unused parts step by step);
-   otherwise start the new plugin and take the proven parts (OSD encoding,
-   still picture and trick play sequences) over.
-3. **GEN, primary client, `DrainDevice`**, then the automated real-VDR
-   test setup.
-4. **Report the two 2.8 issues to VDR** independently.
+Decided (2026-12-20): a new plugin, no fork, in a `plugin/` directory of
+this repository; the real-VDR test bench comes first and is in place.
+
+1. **Replay core with CLOCK and PACE**: device, stream to clients, keys,
+   OSD; measured with the real-VDR test bench against xineliboutput.
+2. **GEN, primary client, `DrainDevice`**, live TV (PAT/PMT kept).
+3. **Report the two 2.8 issues to VDR** independently.
 
 ## Open questions
 
-* Name; repository (separate, or a `server/` directory here).
+* Name.
 * License: GPL-2.0-or-later like VDR, xineliboutput and vdr-mpvfe, so
   xineliboutput code can be reused with its copyright notices.
 * How xineliboutput 2.3.0 reacts to an unknown control line (`EXT`), so

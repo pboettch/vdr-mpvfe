@@ -21,7 +21,10 @@ test against a real VDR.
 - `src/app` — libmpv player (`MpvPlayer`, stream callback `vdrfe://<generation>`), options, main.
 - `tests/` — unit tests (`minitest.h`, `build/vdrfe_tests [filter]`).
 - `testbench/` — `mockvdr.py` (mock xineliboutput server), `run_integration.py` (end-to-end test
-  of the headless client against it), `gen_media.sh` (test channels).
+  of the headless client against it), `gen_media.sh` (test channels), `run_vdr_tests.py`
+  (headless client against a real VDR, in the container).
+- `testbench/vdr/` — container with a real VDR (2.6.9 or 2.8) and the xineliboutput server:
+  `Containerfile`, `run.sh` (host entry point), `make_recordings.sh`, `start_vdr.sh`, `svdrp.py`.
 - `tools/` — debugging helpers (see below).
 
 ## Build and test
@@ -37,6 +40,11 @@ ASAN_OPTIONS=detect_leaks=0 python3 -I testbench/run_integration.py build-asan/v
 The integration test needs Python 3, Pillow and ffmpeg. It regenerates `build/testmedia` when
 `gen_media.sh` changes (stamp file). `VDRFE_ARGS="--hwdec=no"` passes extra client options. Run
 it a few times after timing related changes: it measures positions with about 1 s of margin.
+
+Real VDR in a container (podman or docker, a few minutes the first time):
+`testbench/vdr/run.sh 2.8` and `testbench/vdr/run.sh 2.6`, optionally with check names.
+Known server-side failures are listed in `KNOWN` of `run_vdr_tests.py`; a check that starts
+to pass says so, then remove it there. Run it after stream, position or OSD changes.
 
 Before calling work done: unit tests, integration test and the sanitizer build all pass.
 

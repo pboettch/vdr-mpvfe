@@ -119,7 +119,12 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   250 KB queued (40 ms, 20 Mbit/s, also with 300 ms stalls every 3-5 s like retransmissions
   after packet loss) the display was right. Low bitrates and 50 fps channels (1024 frames =
   20 s) are the most exposed; a link that buffers megabytes (bufferbloat, large TCP send
-  buffers) can tip it.
+  buffers) can tip it. The container test bench (`testbench/vdr/run.sh`, 2026-12-20) shows
+  it on the LAN-free loopback with VDR 2.6.9 and 2.8.4 alike: a 1 Mbit/s SD recording
+  (1024 frames = 4.9 MB) shows the progress about 57 s ahead from the first display on, an
+  H.264 720p50 recording at 4 Mbit/s (1024 frames = 20 s, 10 MB) about 6 s. With the
+  client's queue cut from 8 MiB to 2 MiB the HD error dropped to 2 s and SD to 5.5 s: the
+  client's own buffer is the largest share, but no client buffer size fixes low bitrates.
 - **The pictures VDR still has buffered then trickle out** (an H.264 HD recording,
   2026-12-13): VDR reads ahead into a 2.5 MB ring buffer (`PLAYERBUFSIZE`), about 18 HD
   I-frames of 160-250 KB. The 48 pictures before the end of the read came within 0.6 s; once
@@ -166,6 +171,19 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   starts a new one with the next update. Palette commands (RLE, LUT8, HDMV) replace the window.
 - **VDR's stop-recording prompt ("Aufzeichnung beenden?") times out after ~10 s**: open and
   confirm it in one client run.
+- **VDR 2.8 live TV reaches xineliboutput clients without PAT/PMT** (measured on the test
+  VDR with 2.8.4 and xineliboutput 2.3.0, Das Erste HD, 2026-12-20: 15 s of stream dump
+  held only the video and AC-3 PIDs, no PID 0, no PMT, also not right after connecting; mpv
+  then found no video codec and played sound only). Cause from the sources: 2.6.9's
+  `cDevice::SetChannel()` launches the transfer control and sends `MsgChannelSwitch(n)`
+  before the main loop attaches it, so PAT/PMT came after the status message; 2.8.4
+  attaches first, and `cTransfer::Activate(true)` sends PAT/PMT once, during the attach.
+  xineliboutput's `ChannelSwitch(n)` → `SetTvMode()` → `Clear()` → `cXinelibServer::Clear()`
+  → `SetHeader(NULL, 0, true)` then wipes the PAT/PMT just received (and the queued data);
+  nobody sends them again, and clients connecting later get no header either. The
+  `docs/protocol.md` promise of PAT/PMT in the first frame does not hold there. A headless
+  client found the H.264 stream with `-o demuxer-lavf-analyzeduration=3 -o
+  demuxer-lavf-probesize=5000000` (video after 4-5 s); not a fix.
 
 ## mpv, libmpv and ffmpeg
 
@@ -332,6 +350,26 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
 - **Stale generated media hides changes**: the integration test regenerates media when
   `gen_media.sh` changes.
 - **Only one frontend may be connected for position/resume measurements** (see GETSTC above).
+- **A real VDR runs in a container for tests** (`testbench/vdr/`): Debian 13 with Debian's
+  VDR 2.6.9 or 2.8 from apt.vdr-portal.de (keyring `vdr-portal-archive-keyring.gpg`, sources
+  `vdr-portal-trixie-stable.sources`), the xineliboutput server built from the Debian source
+  package (2.3.0-2 from trixie for 2.6, 2.3.0-4 from experimental for 2.8, which carries the
+  2.8 rebuild) with `./configure --disable-libxine --disable-x11 ...` so only the server
+  plugin is built. In the deb-src entries `Signed-By` must name the same file apt already
+  uses for Debian (`debian-archive-keyring.pgp`), else apt refuses "conflicting values".
+  VDR's `-u vdr` fails in rootless podman (`cap_set_proc`); `setpriv --reuid=vdr` instead.
+  `LANG=C.UTF-8`, else SVDRP returns titles in an 8-bit charset. Without DVB hardware the
+  plugin (`--local=none --primary`) is the only device and replays work; live TV does not.
+- **Generated recordings need PAT/PMT right before every video frame**, as VDR's recorder
+  writes them: `vdr --genindex` starts each frame at the PAT, and ffmpeg's timed PAT/PMT
+  falling in the middle of a PES left index entries whose bytes hold no PTS (VDR stores -1
+  for them). ffmpeg: `-mpegts_flags +pat_pmt_at_frames`.
+- **One fresh VDR per real-VDR check**: after `HITK Stop` VDR returns to the recordings menu
+  with the last recording selected, and the next check's Ok replayed it (SD pictures in the
+  HD check, 70 s ahead). Each check also removes the resume files before VDR starts.
+- **Read VDR's replay progress from the bar, not from the digits**: in the default LCARS
+  skin at 720x576 the played part is `cc99cc` and the rest `cccccc`; the bar spans about
+  470 px, 0.26 s per pixel for a 2 min recording.
 - **Timing based checks need margin and repeats**: run the integration test several times after
   timing related changes.
 - **A test replay changes the recording's resume point** (and VDR remembers it); start test
