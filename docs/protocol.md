@@ -221,8 +221,30 @@ Bitmap formats:
   bit 7 set = run of the following 32-bit color, clear = transparent run,
   `00 00` = end of line. Fully transparent pixels may have any color bits.
 
+## Extensions of the mpvfe plugin
+
+The server plugin in [`plugin/`](../plugin) speaks the protocol above and
+offers extensions to clients that ask (design and measurements in
+[server-plugin.md](server-plugin.md)). Its greeting ends with ` EXT`:
+
+    VDR-2.8.4 xineliboutput-2.3.0 mpvfe-0.1.0 OSDSTREAM READY EXT
+
+| Direction | Message | Meaning |
+|---|---|---|
+| C → S | `EXT CLOCK PACE` | right after `CLIENT-ID`, before the data channel; only when the greeting ends with `EXT` |
+| S → C | `EXT CLOCK PACE` | the extensions enabled (a subset of those asked for, possibly none: `EXT`) |
+| S → C | `CLOCKGEN <gen>` | after `CONFIG END`: the stream position of the last `DISCARD`, which a client connecting mid-stream missed |
+| C → S | `CLOCK <gen> <pts> <speed> <age-us>` | the picture on screen: `gen` the position of the last `DISCARD` (or `CLOCKGEN`), `pts` its PTS (original PTS in trick play), `speed` in 1/1000 (0 paused and in I-frame trick play), `age-us` how old the value was when sent |
+
+With CLOCK the server answers VDR's position requests from the reports and
+sends no `GETSTC` to that client. With PACE it keeps VDR's read-ahead to 3 s
+of playing time (8 pictures in I-frame trick play) beyond the reported
+picture. Unknown lines go unanswered; `PIPE`, `RTP` and `UDP` data channel
+requests are refused (TCP only).
+
 ## References
 
 * xineliboutput sources: `frontend_svr.c` (server), `xine_input_vdr.c`
   (client), `tools/osd_command.h`, `tools/rle.c`, `tools/vdrdiscovery.c`
-* vdr-mpvfe: `src/core/` implements everything above and is unit tested.
+* vdr-mpvfe: `src/core/` implements everything above and is unit tested;
+  `plugin/` is the server side of it.

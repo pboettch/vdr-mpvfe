@@ -55,6 +55,16 @@ bool Connection::open(const std::string &host, int port, std::string &error)
     client_id_ = -1;
   ctrl_.set_nodelay(true);
   log(1, "connected: " + greeting_ + " (client id " + std::to_string(client_id_) + ")");
+  // The mpvfe plugin offers extensions; xineliboutput does not ("EXT" is
+  // the last word of the greeting). The answer comes on the control loop.
+  if (want_ext_ && (greeting_.size() >= 4 && greeting_.compare(greeting_.size() - 4, 4, " EXT") == 0)) {
+    static const char req[] = "EXT CLOCK PACE\r\n";
+    log(3, "-> EXT CLOCK PACE");
+    if (!ctrl_.send_all(req, sizeof(req) - 1)) {
+      error = "control channel write failed";
+      return false;
+    }
+  }
 
   // --- data channel (TCP)
   uint32_t ip = 0;

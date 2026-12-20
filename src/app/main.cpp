@@ -92,6 +92,7 @@ int main(int argc, char **argv)
       log_msg);
   Connection conn(session, log_msg);
   conn_ptr = &conn;
+  conn.set_extensions(opts.server_ext);
   player.set_session(&session);
   session.set_passthrough(opts.passthrough);
   // Keys and unasked STC lines share one order: after a key no line
@@ -190,6 +191,19 @@ int main(int argc, char **argv)
     }
   });
 
+  // Position reports for a server with the CLOCK extension (mpvfe plugin)
+  std::thread reporter([&] {
+    while (!stop) {
+      wait(Session::kClockPollMs);
+      if (stop || !conn.alive())
+        continue;
+      std::lock_guard<std::mutex> order(send_order);
+      std::string line = session.clock_line();
+      if (!line.empty())
+        conn.send_line(line);
+    }
+  });
+
   player.run();
 
   stop = true;
@@ -199,6 +213,7 @@ int main(int argc, char **argv)
     push_cv.notify_all();
   }
   pusher.join();
+  reporter.join();
   player.buffer().close();  // unblocks a data thread waiting for buffer space
   supervisor.join();
   auto st = session.stats();

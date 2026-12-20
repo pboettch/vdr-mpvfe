@@ -136,6 +136,25 @@ public:
   // LAN. Before answering the first one of a stream, wait this long at most
   // for the new data (VDR gives up on an answer after 300 ms).
   static constexpr int kFirstDataWaitMs = 150;
+  // CLOCK extension (mpvfe server plugin, docs/server-plugin.md): the
+  // client reports the picture on screen, "CLOCK <gen> <pts> <speed> <age>"
+  // (gen: position of the last DISCARD, speed in 1/1000, 0 in I-frame trick
+  // play and pause; age in us), and the server answers VDR's position
+  // requests itself. Reports go out when a picture of a new stream is
+  // shown, when the speed changes, for every new picture while the
+  // position does not run on its own, and every kClockReportMs.
+  // Returns the line to send now, empty when none is due; call every few
+  // ms (kClockPollMs).
+  std::string clock_line(std::chrono::steady_clock::time_point now =
+                             std::chrono::steady_clock::now());
+  static constexpr int kClockReportMs = 200;
+  static constexpr int kClockPollMs = 20;
+  bool clock_on() const
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return clock_on_;
+  }
+
   // Called after each GETSTC answered (wakes the pushing thread).
   std::function<void()> on_stc_poll;
 
@@ -200,6 +219,14 @@ private:
   std::chrono::steady_clock::time_point push_hold_until_{};  // key_sent()
   int      audio_pid_     = -1;
   Stats    stats_;
+  // CLOCK extension
+  bool     clock_on_       = false;
+  uint64_t clock_gen_      = 0;     // DISCARD position (or CLOCKGEN) of this stream
+  int      clock_speed_    = 1000;  // playing speed in 1/1000 for the reports
+  uint64_t clock_sent_gen_ = UINT64_MAX;
+  int64_t  clock_sent_pts_ = -1;
+  int      clock_sent_speed_ = -1;
+  std::chrono::steady_clock::time_point clock_sent_at_{};
 
   std::mutex    osd_mutex_;
   OsdCompositor osd_;

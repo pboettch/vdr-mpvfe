@@ -750,3 +750,70 @@ TEST(session_still_picture_without_flush_ends_when_data_stops)
   f.s.tick(now + std::chrono::milliseconds(Session::kTrickIdleMs + 50));
   CHECK_EQ(f.player.ended.size(), size_t(1));
 }
+
+TEST(session_clock_reports_after_ext)
+{
+  // CLOCK extension (mpvfe plugin): the picture on screen is reported
+  // unasked, named by the stream generation (the last DISCARD position).
+  Fixture f;
+  auto now = std::chrono::steady_clock::now();
+  f.player.stc_value = 900000;
+  CHECK(f.s.clock_line(now).empty());  // not negotiated
+  f.s.handle_line("EXT CLOCK PACE");
+  CHECK(f.s.clock_on());
+  f.s.handle_line("CLOCKGEN 4000");  // configured mid-stream
+  CHECK_EQ(f.s.clock_line(now), std::string("CLOCK 4000 900000 1000 0"));
+  CHECK(f.s.clock_line(now + std::chrono::milliseconds(50)).empty());  // not due
+  f.player.stc_value = 909000;
+  CHECK_EQ(f.s.clock_line(now + std::chrono::milliseconds(Session::kClockReportMs)),
+           std::string("CLOCK 4000 909000 1000 0"));
+  // a flush: nothing until a picture of the new stream is shown
+  f.s.handle_line("DISCARD 5000 0");
+  f.player.stc_value = -1;
+  CHECK(f.s.clock_line(now + std::chrono::milliseconds(300)).empty());
+  f.player.stc_value = 1800000;
+  CHECK_EQ(f.s.clock_line(now + std::chrono::milliseconds(310)),
+           std::string("CLOCK 5000 1800000 1000 0"));
+  // pause: speed 0, reported at once
+  f.s.handle_line("TRICKSPEED 0");
+  CHECK_EQ(f.s.clock_line(now + std::chrono::milliseconds(320)),
+           std::string("CLOCK 5000 1800000 0 0"));
+  // a reconnect forgets the extension until it is negotiated again
+  f.s.reset();
+  CHECK(!f.s.clock_on());
+}
+
+TEST(session_clock_reports_every_trick_picture_with_its_original_pts)
+{
+  Fixture f;
+  f.s.handle_line("EXT CLOCK PACE");
+  f.frame(0, psi_header());
+  f.s.handle_line("DISCARD 376 0");
+  f.s.handle_line("TRICKSPEED -12 Backwards");
+  uint64_t pos = 376;
+  for (int i = 0; i < 3; i++) {
+    auto pes = video_pes(900000 - i * 180000);  // fast rewind
+    f.frame(pos, pes);
+    pos += pes.size();
+  }
+  auto now = std::chrono::steady_clock::now();
+  // the first picture is shown at its own (retimed) timestamp
+  f.player.stc_value = 900000;
+  CHECK_EQ(f.s.clock_line(now), std::string("CLOCK 376 900000 0 0"));
+  // the next one, 1 frame later on the new timeline, 2 s earlier in the recording
+  f.player.stc_value = 900000 + 3600;
+  CHECK_EQ(f.s.clock_line(now + std::chrono::milliseconds(20)),
+           std::string("CLOCK 376 720000 0 0"));
+  CHECK(f.s.clock_line(now + std::chrono::milliseconds(40)).empty());  // same picture
+}
+
+TEST(session_clock_survives_other_ext_lines)
+{
+  // xineliboutput's EXTSUBSIZE is not the answer to EXT
+  Fixture f;
+  f.s.handle_line("EXT CLOCK PACE");
+  f.s.handle_line("EXTSUBSIZE 720 576");
+  CHECK(f.s.clock_on());
+  f.s.handle_line("EXT");  // nothing enabled
+  CHECK(!f.s.clock_on());
+}

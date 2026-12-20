@@ -1,12 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Start a headless VDR in the test container: no DVB hardware, the
-# xineliboutput plugin as the only (primary) device on port 37890, SVDRP
-# on 6419, recordings from VIDEODIR. Waits until SVDRP answers.
+# Start a headless VDR in the test container: no DVB hardware, the output
+# plugin as the only (primary) device on port 37890, SVDRP on 6419,
+# recordings from VIDEODIR. Waits until SVDRP answers.
 #
 #   start_vdr.sh WORKDIR VIDEODIR [extra VDR options]
 # Setup options (setup.conf) can be given as SETUP="Key = Value;Key = Value".
+# VDRFE_PLUGIN=mpvfe uses this repository's plugin (installed by run.sh)
+# instead of xineliboutput; VDRFE_PLUGIN_ARGS adds options (--pace=0).
 set -e
 work=${1:?work directory}
 video=${2:?video directory}
@@ -21,11 +23,17 @@ printf '127.0.0.1\n0.0.0.0/0\n' > "$conf/plugins/xineliboutput/allowed_hosts.con
 echo "$SETUP" | tr ';' '\n' | sed '/^ *$/d' >> "$conf/setup.conf"
 chown -R vdr:vdr "$work" "$video" 2>/dev/null || true
 
+case "${VDRFE_PLUGIN:-xineliboutput}" in
+  mpvfe) plugin="mpvfe --primary --remote=37890 --no-discovery ${VDRFE_PLUGIN_ARGS:-}" ;;
+  xineliboutput) plugin="xineliboutput --local=none --primary --remote=37890" ;;
+  *) echo "unknown VDRFE_PLUGIN $VDRFE_PLUGIN" >&2; exit 1 ;;
+esac
+
 setpriv --reuid=vdr --regid=vdr --init-groups \
   vdr -c "$conf" -E "$work/epg.data" --cachedir="$work/cache" \
   -L /usr/lib/vdr/plugins -v "$video" -r /usr/share/vdr \
   --no-kbd -l 3 --log=3 -p 6419 \
-  -P "xineliboutput --local=none --primary --remote=37890" \
+  -P "$plugin" \
   "$@" > "$work/vdr.log" 2>&1 &
 echo $! > "$work/vdr.pid"
 

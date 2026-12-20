@@ -4,9 +4,11 @@
 # Run the real-VDR tests in a container (podman or docker):
 #   testbench/vdr/run.sh 2.8 [check ...]     VDR 2.8 (apt.vdr-portal.de)
 #   testbench/vdr/run.sh 2.6 [check ...]     VDR 2.6.9 (Debian 13)
-# Builds the image (cached), builds the client in build-vdrXX/ inside the
-# container and runs testbench/run_vdr_tests.py. VDRFE_STRICT=1 makes known
-# server-side failures fail the run; CONTAINER_ENGINE=docker picks the engine.
+# Builds the image (cached), builds the client in build-vdrXX/ and the mpvfe
+# plugin (plugin/) inside the container and runs testbench/run_vdr_tests.py.
+# VDRFE_PLUGIN=mpvfe tests against the mpvfe plugin instead of
+# xineliboutput. VDRFE_STRICT=1 makes known server-side failures fail the
+# run; CONTAINER_ENGINE=docker picks the engine.
 set -e
 ver=${1:?VDR version: 2.6 or 2.8}
 shift
@@ -17,10 +19,11 @@ engine=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}
 
 "$engine" build -q -f "$repo/testbench/vdr/Containerfile" --build-arg VDR="$ver" \
   -t "$tag" "$repo/testbench/vdr" >/dev/null
-"$engine" run --rm -v "$repo:/repo:Z" -w /repo -e VDRFE_STRICT "$tag" sh -c '
+"$engine" run --rm -v "$repo:/repo:Z" -w /repo -e VDRFE_STRICT -e VDRFE_PLUGIN -e VDRFE_PLUGIN_ARGS "$tag" sh -c '
   set -e
   b=build-'"$tag"'
   cmake -S . -B $b -G Ninja >/dev/null
   cmake --build $b >/dev/null
+  make -s -C plugin BUILDDIR=../$b/plugin SOFILE=../$b/plugin/libvdr-mpvfe.so install >/dev/null
   python3 -I testbench/run_vdr_tests.py $b/vdr-mpvfe /tmp/vdrtest "$@"
 ' sh "$@"

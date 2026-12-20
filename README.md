@@ -140,6 +140,7 @@ Options (see `--help`):
 | `-k`, `--keys xkeysym\|vdr` | key mode (below) |
 | `--no-hotkeys` | do not handle F11 / Esc / Ctrl+Q locally |
 | `--no-reconnect` | exit when the connection is lost |
+| `--no-server-ext` | do not use the extensions of the mpvfe server plugin |
 | `-o`, `--mpv-option K=V` | any mpv option, e.g. `-o vo=gpu-next -o audio-device=...` |
 | `--use-mpv-config` | read the user's `mpv.conf` |
 | `-v` | more logging (`-vv`: protocol trace and mpv log; more `v`s add nothing) |
@@ -194,6 +195,30 @@ client's address in `plugins/xineliboutput/allowed_hosts.conf`.
 A true-color skin can use 32-bit OSDs: vdr-mpvfe announces ARGB OSD support
 to the server.
 
+### mpvfe server plugin (experimental)
+
+[`plugin/`](plugin) holds a new VDR output plugin, **mpvfe**, that replaces
+xineliboutput's server side: same protocol and port, so vdr-sxfe and
+vdr-mpvfe without extensions connect as before. With vdr-mpvfe the client
+reports the picture it shows (`CLOCK`) and the plugin keeps VDR's
+read-ahead to 3 s of playing time (`PACE`). Measured in the container test
+bench (VDR 2.6.9 and 2.8.4, generated 2 min recordings): VDR's progress
+display within 0.1 s of the picture (xineliboutput: 57 s ahead for SD at
+1 Mbit/s, 4-6 s for HD), and Play after fast forward/rewind resumes on the
+picture shown. Replay only so far: live TV, cutting marks, PES recordings
+and several clients are not checked yet. Design and plan:
+[docs/server-plugin.md](docs/server-plugin.md).
+
+```bash
+make -C plugin && sudo make -C plugin install   # needs vdr-dev (vdr.pc)
+vdr -P "mpvfe --primary --remote=37890"   # instead of -P xineliboutput
+```
+
+Options: `-r/--remote=[ADDR:]PORT`, `-o/--osd=WxH` (default 1280x720),
+`-p/--pace=MS` (0: off), `--primary`, `--no-discovery`,
+`--allowed-hosts=FILE` (default VDR's `svdrphosts.conf`). `svdrpsend PLUG
+mpvfe STAT` shows the stream, dropped data and the clients.
+
 ## How it works
 
 ```
@@ -214,8 +239,8 @@ The wire protocol is documented in [docs/protocol.md](docs/protocol.md).
 What the server, the plugin and mpv really do (and how it was found) is in
 [docs/lessons.md](docs/lessons.md); read it before changing the stream,
 trick play or OSD code. `tools/` has debugging helpers for that.
-[docs/server-plugin.md](docs/server-plugin.md) sketches a server plugin
-that would fix the server-side limits the client works around.
+[docs/server-plugin.md](docs/server-plugin.md) describes the server plugin
+in `plugin/`, which removes server-side limits the client works around.
 
 ## Testing
 
@@ -229,9 +254,12 @@ ctest --test-dir build --output-on-failure
   apt.vdr-portal.de) builds a container with VDR and the xineliboutput
   server plugin, generates test recordings, starts VDR headless and runs
   `testbench/run_vdr_tests.py`: replay from SVDRP `PLAY`, picture in real
-  time, VDR's progress display against the picture. Server-side problems
-  are reported as known failures (`VDRFE_STRICT=1` makes them fail). CI
-  runs it for both versions.
+  time, VDR's progress display against the picture, where Play resumes
+  after pause, fast forward and fast rewind, and how far VDR reads ahead
+  in a radio replay. Server-side problems are
+  reported as known failures (`VDRFE_STRICT=1` makes them fail).
+  `VDRFE_PLUGIN=mpvfe` runs the same checks against this repository's
+  server plugin. CI runs both plugins on both versions.
 * `unit` — protocol core tests (`build/vdrfe_tests [filter]`), including
   round trips of all OSD codecs, split-point and fuzz tests of the parsers
   and a PAT/PMT capture from a real VDR.

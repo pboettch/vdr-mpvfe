@@ -118,10 +118,12 @@ if(VDRFE_BUILD_TESTS)
     tests/test_h264_renumber.cpp
     tests/test_stream_buffer.cpp
     tests/test_options.cpp
+    tests/test_plugin_clock.cpp
     src/app/stream_buffer.cpp
     src/app/options.cpp
+    plugin/clock.cpp
   )
-  target_include_directories(vdrfe_tests PRIVATE tests src/app)
+  target_include_directories(vdrfe_tests PRIVATE tests src/app plugin)
   target_link_libraries(vdrfe_tests PRIVATE vdrfe_core)
   add_test(NAME unit COMMAND vdrfe_tests)
 

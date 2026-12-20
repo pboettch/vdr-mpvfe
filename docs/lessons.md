@@ -185,6 +185,39 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   client found the H.264 stream with `-o demuxer-lavf-analyzeduration=3 -o
   demuxer-lavf-probesize=5000000` (video after 4-5 s); not a fix.
 
+### Writing an output plugin (found building `plugin/`)
+
+- **VDR's replay calls the device's `Poll()` only after the device refused data**
+  (`cDvbPlayer::Action`: `Sleep` is set when `PlayPes` returns 0). A device that accepts
+  everything is never polled, whatever `Poll()` would say: the first pacing in `Poll()` alone
+  left the SD progress display 3-6 s ahead. The play functions must refuse (return 0, or the
+  bytes taken so far) at the start of a video frame; xineliboutput does the same in
+  `PlayAny()` when its buffers are full.
+- **Recordings without video need their own frame boundary for flow control**: refusing only
+  at video PES starts left radio replays unthrottled: with a 20 min MP2 recording VDR handed
+  out the whole 31 MB within 30 s, the plugin queue overflowed (data dropped) and the plugin
+  closed the client. The device refuses at any audio PES start when there is no video PID,
+  and in `PlayAudio()` for PES recordings: then 16 MB are handed out (plugin queue, sockets,
+  the client's 8 MB buffer) and VDR waits. PACE does not apply: it counts video frames. The
+  plugin's SVDRP command `PLUG mpvfe STAT` shows the bytes handed out and dropped.
+- **`cDevice` has a virtual `Ready()`**, which VDR waits for at startup for every device. A
+  helper of that name in the device class returned false without clients and VDR never
+  finished starting.
+- **VDR 2.8's `cDevice::PlayTs()` parses PAT/PMT itself and does not hand them on**: the
+  device overrides `PlayTs()` to forward them (and keep them for clients connecting later).
+- **The first FastFwd is the fastest speed** (Setup `MultiSpeedMode` off, the default):
+  `TRICKSPEED -12 Backwards`, one frame per I-frame, so a recording with 1 s GOPs runs at
+  25x once the device takes pictures as fast as the client shows them. At the end VDR waits
+  for the device to drain, then **stops replay**; its resume point is then the start, and
+  Play replays from the beginning. Tests of trick play need room before the end.
+- **mpv's 3 held back trick pictures limit picture pacing**: with at most 4 pictures beyond
+  the one reported, a new trick stream showed nothing, the client ended it after 0.5 s
+  without data, reopened it with the next picture, and fast forward ran in bursts of 4. 8
+  pictures run smoothly.
+- **With CLOCK, resume after trick play is exact**: VDR resumes at the frame nearest to the
+  position the plugin answers, and that is the picture the client last reported (measured
+  0.0 s off after FastFwd and FastRew, SD and HD, VDR 2.6.9 and 2.8.4).
+
 ## mpv, libmpv and ffmpeg
 
 - **Probing**: `demuxer-lavf-probe-info=nostreams`, small probesize and `analyzeduration` 0.5
@@ -374,6 +407,22 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   timing related changes.
 - **A test replay changes the recording's resume point** (and VDR remembers it); start test
   replays at an explicit position.
+- **Without CLOCK a test cannot know which trick picture is on screen**: the newest one
+  received is up to 3 pictures ahead with pacing, and with xineliboutput's unpaced queue up
+  to the whole rest of the recording (FastRew from 1:40 had received the start within 1.5 s).
+  For MPEG-2, xineliboutput sends `TRICKSPEED -12` without `Backwards`: the client plays the
+  I-frames as a stream at 12x and logs no trick pictures at all. The resume checks compare
+  with the last `CLOCK` line and are known failures with xineliboutput.
+- **Unpaced, VDR 2.6.9 ends a low-bitrate replay early**: xineliboutput, SD at 1 Mbit/s
+  played from 1:00 of a 2:00 recording: the remaining 7.5 MB fit into the plugin queue and
+  the client buffer, VDR reached the end of the file within seconds, polled the position
+  54000 times there, and ended replay (`DISCARD`, picture gone) with about a minute still
+  buffered; the following Play restarted near the end. VDR 2.8.4 played to the end. Not seen
+  with broadcast bitrates; radio recordings (a few hundred kbit/s) may be affected. The mpvfe
+  plugin's PACE keeps VDR 3 s ahead, so it reaches the end only when the picture does.
+- **The progress check needs the recording's true start PTS** (ffprobe `start_time`): "first
+  status position minus the start offset" was 1.1 s off, as replay starts at the I-frame
+  before the requested time.
 
 ## Debugging techniques that worked
 

@@ -45,6 +45,8 @@ void usage(const char *prog)
     "                            vdr: send VDR key names directly (\"Menu\", \"Ok\")\n"
     "      --no-hotkeys          send F11 and other local hotkeys to VDR as well\n"
     "      --no-reconnect        exit when the connection is lost\n"
+    "      --no-server-ext       do not use the extensions of the mpvfe server\n"
+    "                            plugin (position reports, paced read-ahead)\n"
     "      --title=TEXT          window title (default VDR)\n"
     "      --use-mpv-config      load the user's mpv.conf\n"
     "  -o, --mpv-option=K=V      pass an option to mpv (repeatable)\n"
@@ -150,6 +152,8 @@ int parse_options(int argc, char **argv, Options &o)
       o.hotkeys = false;
     } else if (!std::strcmp(a, "--no-reconnect")) {
       o.reconnect = false;
+    } else if (!std::strcmp(a, "--no-server-ext")) {
+      o.server_ext = false;
     } else if (!std::strcmp(a, "--use-mpv-config")) {
       o.use_mpv_config = true;
     } else if (take_value(a, "--geometry", "-g", i, argc, argv, v)) {

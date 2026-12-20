@@ -70,6 +70,10 @@ void Session::reset()
     std::lock_guard<std::mutex> lk(mutex_);
     discard_index_  = 0;
     curpos_         = 0;
+    clock_on_       = false;
+    clock_gen_      = 0;
+    clock_speed_    = 1000;
+    clock_sent_gen_ = UINT64_MAX;
     stream_started_ = false;
     ts_mode_        = false;
     format_known_   = false;
@@ -106,6 +110,7 @@ void Session::discard(uint64_t index)
     return;
   }
   discard_index_ = index;
+  clock_gen_     = index;
   stats_.discards++;
   restart_locked();
 }
@@ -241,6 +246,37 @@ int64_t Session::current_stc(bool tight_polling, bool *fresh)
   return stc;
 }
 
+std::string Session::clock_line(std::chrono::steady_clock::time_point now)
+{
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!clock_on_)
+      return {};
+  }
+  int64_t stc = player_.stc();
+  std::lock_guard<std::mutex> lk(mutex_);
+  if (stc < 0)
+    return {};  // nothing of this stream on screen: the server knows better
+  if (retime_.has_timeline()) {
+    int64_t o = retime_.original_for(stc);
+    if (o < 0)
+      return {};
+    stc = o;
+  }
+  stc &= kPtsMask;
+  bool due = clock_sent_gen_ != clock_gen_ || clock_sent_speed_ != clock_speed_ ||
+             (clock_speed_ == 0 && stc != clock_sent_pts_) ||
+             now - clock_sent_at_ >= std::chrono::milliseconds(kClockReportMs);
+  if (!due)
+    return {};
+  clock_sent_gen_   = clock_gen_;
+  clock_sent_pts_   = stc;
+  clock_sent_speed_ = clock_speed_;
+  clock_sent_at_    = now;
+  return "CLOCK " + std::to_string(clock_gen_) + " " + std::to_string(stc) + " " +
+         std::to_string(clock_speed_) + " 0";
+}
+
 void Session::apply_trick_speed(int speed, bool backwards)
 {
   // xineliboutput semantics:  0 = pause, +-1 = normal,
@@ -304,6 +340,11 @@ void Session::apply_trick_speed(int speed, bool backwards)
     iframe_audio = iframes && silent_.active();
   }
   player_.set_playback(s, trick, iframes, iframe_audio);
+  {
+    // I-frame trick play: the position is the picture, it does not run
+    std::lock_guard<std::mutex> lk(mutex_);
+    clock_speed_ = iframes ? 0 : int(s * 1000 + 0.5);
+  }
   if (iframes && !iframe_mode_) {
     // VDR flushes (DISCARD) right before TRICKSPEED, so the stream was
     // reopened with the probe settings of normal play: reopen it once more
@@ -427,6 +468,20 @@ void Session::handle_line(const std::string &line)
 
   } else if (starts_with(line, "CONFIG END")) {
     config_done_ = true;
+
+  } else if (line == "EXT" || starts_with(line, "EXT ")) {
+    // the extensions the server enabled (answer to our EXT request)
+    std::lock_guard<std::mutex> lk(mutex_);
+    clock_on_ = (" " + line + " ").find(" CLOCK ") != std::string::npos;
+    log(2, "server extensions:" + line.substr(3));
+
+  } else if (starts_with(line, "CLOCKGEN ")) {
+    // the stream generation at the time we were configured (we missed its DISCARD)
+    if (std::sscanf(line.c_str() + 9, "%" SCNu64, &u1) == 1) {
+      std::lock_guard<std::mutex> lk(mutex_);
+      if (u1 > clock_gen_)
+        clock_gen_ = u1;
+    }
 
   } else if (starts_with(line, "VERSION ")) {
     server_version_ = arg_of(line, "VERSION ");

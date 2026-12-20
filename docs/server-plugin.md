@@ -1,9 +1,10 @@
 # Design sketch: a server plugin for remote frontends
 
-Status: proposal, nothing implemented. Written 2026-12-20 after the VDR 2.8
-mark jump problems (lessons.md). It describes a new VDR output plugin for
-remote frontends such as vdr-mpvfe, compatible with the xineliboutput
-protocol, and how to get there.
+Status: milestone 1 implemented in [`plugin/`](../plugin) as **mpvfe**
+(`-P mpvfe`), measured below. Written 2026-12-20 after the VDR 2.8 mark
+jump problems (lessons.md). It describes a new VDR output plugin for remote
+frontends such as vdr-mpvfe, compatible with the xineliboutput protocol, and
+how to get there.
 
 ## Why
 
@@ -65,14 +66,17 @@ unchanged and behave as with xineliboutput. Improvements are extensions a
 client asks for in the handshake; a client that does not ask gets the old
 behaviour.
 
-Handshake (to be checked: how xineliboutput 2.3.0 treats an unknown line,
-so the same client also works against the old plugin):
+Handshake (the client sends `EXT` only when the greeting ends with it, so
+xineliboutput never sees the line; vdr-sxfe checks for
+`xineliboutput-2.3.0 ` in the greeting, which mpvfe keeps):
 
     C: CONTROL
-    S: VDR-2.8.4 <plugin>-<version> OSDSTREAM READY EXT
+    S: VDR-2.8.4 xineliboutput-2.3.0 mpvfe-0.1.0 OSDSTREAM READY EXT
     S: CLIENT-ID 2
-    C: EXT CLOCK GEN PACE          (only if the greeting has EXT)
-    S: EXT CLOCK GEN PACE          (what the server enables)
+    C: EXT CLOCK PACE              (only if the greeting ends with EXT)
+    S: EXT CLOCK PACE              (what the server enables)
+
+`vdr-mpvfe --no-server-ext` leaves the extensions off.
 
 ## Extensions
 
@@ -82,10 +86,15 @@ The client reports what it shows instead of being asked:
 
     C: CLOCK <gen> <pts> <speed> <age-us>
 
-`pts` is the PTS of the picture on screen (33 bit), `speed` the playback
-speed (1, 0 when paused or frozen, the trick factor), `age-us` how long ago
-that was true when the line was sent. Sent when something changes (first
-picture of a stream, pause, speed) and otherwise every ~200 ms.
+`gen` is the stream position of the last `DISCARD` (see GEN), `pts` the
+PTS of the picture on screen (33 bit, the original one in trick play),
+`speed` the playback speed in 1/1000 (1000 normal, 500 slow motion, 0 when
+paused and in I-frame trick play; integers, so no locale trouble), `age-us`
+how long ago that was true when the line was sent. Sent when something
+changes (first picture of a stream, speed, every new picture in I-frame
+trick play) and otherwise every 200 ms. A client that connects mid-stream
+missed the last `DISCARD`: after `CONFIG END` the server sends
+`CLOCKGEN <gen>`.
 
 `GetSTC()` then never touches the network: it returns the last report of
 the current generation extrapolated by `speed` and the time since it
@@ -95,7 +104,13 @@ only makes the value a little older, never -1.
 
 Before the first picture of a generation (see GEN) the server answers from
 what it knows: the PTS of the first frame it handed out since the flush,
-minus one frame. No client-side guessing of margins.
+minus 2 s (the last cut mark can be a GOP before the I-frame shown there,
+lessons.md), or that frame itself in I-frame trick play; with nothing
+handed out yet, the last position minus 2 s. No client-side guessing of
+margins. Only the primary client's reports count (the lowest client id
+with CLOCK); without such a client `GetSTC` asks with `GETSTC` as
+xineliboutput does, but keeps the last good value instead of -1 on a
+timeout.
 
 Accuracy needed: VDR uses the value to resume after trick play, to save
 the resume point, for the progress display, and in 2.8 to pause at the
@@ -103,6 +118,10 @@ last mark. Extrapolating at speed 1 for 200 ms is within a frame or two;
 during trick play the client reports every picture.
 
 ### GEN: number every flush
+
+Not needed for milestone 1: the stream position each `DISCARD` carries
+already names the generation, on both connections, and `CLOCK` uses it.
+Flush acknowledgements and buffer state with generations remain to do.
 
 Each flush (`DISCARD`, `Clear()`, `StillPicture()`, trick speed change)
 gets a generation number, sent with the flush on the control channel and
@@ -119,9 +138,13 @@ writer queues (bytes), so VDR hands out as much as the queues and sockets
 take: more than 1024 frames of a low-bitrate recording, and seconds of
 data between a jump and its first picture.
 
-With PACE, `Poll()` returns "not ready" when the PTS of the last frame
-handed out is more than `pace` seconds (default 3, setting) ahead of the
-client's extrapolated position, or the byte queue is full. Effects:
+With PACE, the device is "not ready" when the PTS of the last frame
+handed out is more than `pace` seconds (default 3, `--pace=MS`) ahead of
+the client's extrapolated position, or the byte queue is full. VDR's
+replay calls `Poll()` only after the device refused data, so the play
+functions (`PlayTs`, `PlayVideo`) refuse at the start of a video frame
+while not ready, and `Poll()` waits until it is (as xineliboutput does with
+its own queue). Effects:
 
 * VDR's `cPtsIndex` always covers the picture on screen: correct progress
   display, resume and jumps.
@@ -130,8 +153,22 @@ client's extrapolated position, or the byte queue is full. Effects:
   reads ahead.
 
 Live TV is not paced (the broadcast is real time). Trick play is paced by
-pictures: at most a few I-frames ahead of the one on screen, which is what
-the client displays anyway.
+pictures: at most 8 I-frames ahead of the one on screen. 4 were too few:
+mpv shows a trick picture only when about 3 more have arrived
+(lessons.md), and a new stream needs some before its first picture; with
+4 nothing was shown, the client ended its stream after 0.5 s without data,
+and fast forward ran in bursts.
+
+Measured with the real-VDR test bench (generated 2 min recordings, VDR
+2.6.9 and 2.8.4, same client):
+
+| check | xineliboutput | mpvfe |
+|---|---|---|
+| progress display, SD 1 Mbit/s | +57 s ahead | within 0.1 s |
+| progress display, HD 4 Mbit/s | +4 to +6 s ahead | within 0.1 s |
+| Pause, Play | resumes on the picture | resumes on the picture |
+| FastFwd/FastRew, Play | far from the picture shown (check limited, see `KNOWN`) | resumes on the picture shown |
+| radio replay (20 min MP2) | plays, 8 MB client buffer full | plays, 16 MB handed out, nothing dropped |
 
 With several clients the slowest one paces (as TCP backpressure does
 today).
@@ -175,13 +212,11 @@ points).
 
 ## Client side (vdr-mpvfe)
 
-* Negotiate `EXT`; with CLOCK, stop answering `GETSTC` from position
-  guesses and send `CLOCK` reports instead; keep the current behaviour
-  (answers, pushes, margins, hold after keys) for the old plugin.
-* Session state already tracks generations per flush; the reports carry
-  them.
-* The mock (`testbench/mockvdr.py`) learns the extensions, so the client
-  side is tested both ways.
+* Done: negotiates `EXT` and sends `CLOCK` reports (`Session::clock_line`);
+  the server then no longer sends `GETSTC`, so the answers, pushes and
+  margins of the old plugin stay as they are and are simply not used.
+* To do: the mock (`testbench/mockvdr.py`) learns the extensions, so the
+  client side is tested both ways without a container.
 
 ## Testing
 
@@ -194,10 +229,10 @@ points).
   hardware, and generated recordings (SD MPEG-2 and H.264 720p50, open
   GOPs and B-frames, cutting marks). vdr-mpvfe headless connects; SVDRP
   (`PLAY`, `HITK`, `LSTR`) drives it; `testbench/run_vdr_tests.py` checks
-  the picture and VDR's progress display (OSD dumps). Its known failures
-  (progress ahead, the 1024-frame limit) are what the new plugin must
-  turn into passes. Still to add: the checks of `run_integration.py`
-  (trick play, jumps, still pictures, pause at the last mark), an old PES
+  the picture, VDR's progress display (OSD dumps) and where Play resumes
+  after pause and trick play. Its known failures with xineliboutput
+  (progress ahead, the 1024-frame limit) pass with mpvfe. Still to add:
+  jumps, still pictures, pause at the last mark, an old PES
   recording, the slow-link proxy, and live TV from a looped TS (to cover
   the 2.8 PAT/PMT loss).
 * **Compatibility**: the same scenarios with vdr-sxfe headless and with
@@ -213,19 +248,21 @@ this repository; the real-VDR test bench comes first and is in place.
 
 1. **Replay core with CLOCK and PACE**: device, stream to clients, keys,
    OSD; measured with the real-VDR test bench against xineliboutput.
+   Done (above); `VDRFE_PLUGIN=mpvfe testbench/vdr/run.sh 2.8` runs the
+   checks against it. Not yet checked: live TV, still pictures and cutting
+   marks, the last mark, PES recordings, several clients, vdr-sxfe.
 2. **GEN, primary client, `DrainDevice`**, live TV (PAT/PMT kept).
 3. **Report the two 2.8 issues to VDR** independently.
 
 ## Open questions
 
-* Name.
 * License: GPL-2.0-or-later like VDR, xineliboutput and vdr-mpvfe, so
   xineliboutput code can be reused with its copyright notices.
-* How xineliboutput 2.3.0 reacts to an unknown control line (`EXT`), so
-  one client binary works with both plugins.
 * Subtitles: VDR renders DVB subtitles into the OSD; teletext subtitles and
   `PlayTsSubtitle` need checking.
-* Radio and audio-only recordings: the clock without video (audio PTS).
+* Radio and audio-only recordings: flow control by the byte queue works
+  (check `radio`); PACE and the clock without video (audio PTS) do not
+  exist yet.
 * UHD/HEVC bitrates: pacing by time keeps the byte queue large enough?
 * Whether VDR's `cPtsIndex` limit also bites a well-paced device at 50 fps
   with long trick play runs.

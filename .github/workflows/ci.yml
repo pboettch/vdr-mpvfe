@@ -38,11 +38,13 @@ jobs:
       fail-fast: false
       matrix:
         vdr: ["2.6", "2.8"]
+        plugin: ["xineliboutput", "mpvfe"]
     steps:
       - uses: actions/checkout@v4
-      - name: Test against VDR ${{ matrix.vdr }}
+      - name: Test against VDR ${{ matrix.vdr }} with ${{ matrix.plugin }}
         env:
           CONTAINER_ENGINE: docker
+          VDRFE_PLUGIN: ${{ matrix.plugin }}
         run: testbench/vdr/run.sh ${{ matrix.vdr }}
 
   macos:

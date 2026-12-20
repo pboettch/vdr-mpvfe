@@ -19,6 +19,11 @@ test against a real VDR.
   (`SilentAudio`), key mapping. Fully unit tested.
 - `src/net` — sockets, control/data connections, LAN discovery.
 - `src/app` — libmpv player (`MpvPlayer`, stream callback `vdrfe://<generation>`), options, main.
+- `plugin/` — the mpvfe VDR server plugin (replaces xineliboutput's server side; design,
+  extensions CLOCK/PACE and measurements in `docs/server-plugin.md`). VDR template Makefile,
+  built and tested in the container (`VDRFE_PLUGIN=mpvfe testbench/vdr/run.sh 2.8`).
+  `plugin/clock.cpp` has no VDR headers and is unit tested with the client's tests; the
+  OSD encoders come from `src/core`.
 - `tests/` — unit tests (`minitest.h`, `build/vdrfe_tests [filter]`).
 - `testbench/` — `mockvdr.py` (mock xineliboutput server), `run_integration.py` (end-to-end test
   of the headless client against it), `gen_media.sh` (test channels), `run_vdr_tests.py`
@@ -43,8 +48,9 @@ it a few times after timing related changes: it measures positions with about 1 
 
 Real VDR in a container (podman or docker, a few minutes the first time):
 `testbench/vdr/run.sh 2.8` and `testbench/vdr/run.sh 2.6`, optionally with check names.
-Known server-side failures are listed in `KNOWN` of `run_vdr_tests.py`; a check that starts
-to pass says so, then remove it there. Run it after stream, position or OSD changes.
+Known server-side failures are listed per plugin in `KNOWN_BY_PLUGIN` of `run_vdr_tests.py`;
+a check that starts to pass says so, then remove it there. Run it after stream, position or
+OSD changes, with both plugins (`VDRFE_PLUGIN=mpvfe`) after plugin or `CLOCK` changes.
 
 Before calling work done: unit tests, integration test and the sanitizer build all pass.
 
@@ -77,6 +83,8 @@ Before calling work done: unit tests, integration test and the sanitizer build a
   `--keys=vdr` (VDR key names: FORWARD -> FastFwd, PLAY, STOP, digits, ...).
 - `--osd-dump DIR` writes every composed OSD as PPM; `--stream-dump DIR` writes the stream as
   handed to mpv, one `gen-N.ts` per flush (after retiming).
+- `VDRFE_PLUGIN_ARGS=--pace=0` passes options to the mpvfe plugin in the container;
+  `PLUG mpvfe STAT` (SVDRP) shows bytes handed out, dropped data and the clients.
 - SVDRP (port 6419) to drive and check the server: `PLAY <n> [hh:mm:ss|begin]`, `CHAN`, `LSTR`,
   `LSTR <n>` (info, `X 1` = MPEG-2, `X 5` = H.264), `LSTT`, `HITK <key>`.
 - `tools/vdr_ptsindex.py` (run on the VDR machine, read-only) lists the keyframes of a recording
