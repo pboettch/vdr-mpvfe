@@ -23,9 +23,11 @@ Every received message is logged as a JSON line (--log) for automated tests.
 """
 
 import argparse
+import bisect
 import json
 import os
 import queue
+import select
 import socket
 import struct
 import subprocess
@@ -137,6 +139,7 @@ class Channel:
         self.video_pid = None
         self.header = b""
         self._scan()
+        self.frames = []                    # file offsets of all video frames
         self.keyframes = self._keyframes()  # [(pts, file offset)]
 
     def _scan(self):
@@ -182,8 +185,12 @@ class Channel:
         kf = []
         for line in out.split():
             f = line.split(",")
-            if len(f) >= 3 and "K" in f[2] and f[0] != "N/A" and f[1] != "N/A":
+            if len(f) < 3 or f[1] == "N/A":
+                continue
+            self.frames.append(int(f[1]) // 188 * 188)
+            if "K" in f[2] and f[0] != "N/A":
                 kf.append((int(f[0]), int(f[1]) // 188 * 188))
+        self.frames.sort()
         return kf
 
     def iframe(self, i):
@@ -271,10 +278,12 @@ class MockVdr:
         self.last_stc = None
         self.poll_until = 0
         # replay positioning (cDvbPlayer): cPtsIndex holds the frames handed
-        # to the device since the last Empty(), as (32 bit PTS, keyframe);
+        # to the device since the last Empty(), as (32 bit PTS, keyframe,
+        # running frame number), but only the last --pts-index frames;
         # VDR hands frames out as fast as the client takes them, so after a
         # jump it runs --read-ahead seconds ahead of the picture
         self.pts_index = []
+        self.frames_out = 0       # video frames handed out so far
         self.last_found = 0
         self.still = False        # pmStill: one picture shown (paused + skip)
         self.still_idx = 0
@@ -345,6 +354,10 @@ class MockVdr:
             ch = self.channels[self.cur]
             hdr = ch.header
             sock.sendall(struct.pack(">QIB", 0, len(hdr), 0) + hdr)
+            if self.args.read_ahead:
+                # bounded, as the plugin's queue: the kernel would buffer
+                # several MB more on the loopback interface
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 128 * 1024)
             c.data = sock
             self.event("data", client=cid, request=first)
         else:
@@ -455,6 +468,19 @@ class MockVdr:
             except OSError:
                 c.data = None
 
+    def wait_writable(self):
+        """Paced by TCP backpressure only: wait for room in the data sockets
+        here, not in sendall() with the lock held."""
+        with self.lock:
+            socks = [c.data for c in self.clients.values() if c.data is not None]
+        for s in socks:
+            try:
+                while not self.stop and not select.select([], [s], [], 0.05)[1]:
+                    if s.fileno() < 0:
+                        break
+            except (OSError, ValueError):
+                pass
+
     # ---------------------------------------------------------- stream
     def clear(self):
         """Like cXinelibThread::Clear(): DISCARD on control + data channel."""
@@ -481,6 +507,8 @@ class MockVdr:
                                elapsed=round(elapsed, 2),
                                rate=round((self.pos - sent0) / elapsed / self.channels[0].rate, 2))
                     continue
+            if self.args.read_ahead:
+                self.wait_writable()
             with self.lock:
                 ch = self.channels[self.cur]
                 if self._switched:
@@ -543,9 +571,15 @@ class MockVdr:
                         self.send_data(self.pos, ch.header)
                         self.pos += len(ch.header)
                     data = ch.data[offset:offset + chunk]
+                    first = bisect.bisect_left(ch.frames, offset)
                     for i, (kpts, koff) in enumerate(ch.keyframes):
                         if offset <= koff < offset + len(data):
-                            self.pts_index.append((kpts & 0xffffffff, i))
+                            n = self.frames_out + bisect.bisect_left(ch.frames, koff) - first
+                            self.pts_index.append((kpts & 0xffffffff, i, n))
+                    self.frames_out += bisect.bisect_left(ch.frames, offset + len(data)) - first
+                    oldest = self.frames_out - self.args.pts_index
+                    while len(self.pts_index) > 1 and self.pts_index[0][2] < oldest:
+                        self.pts_index.pop(0)  # VDR forgets the oldest frames
                     offset += len(data)
                     self.offset = offset
                     apids = ch.audio_pids
@@ -749,13 +783,14 @@ class MockVdr:
     # ---------------------------------------------------------- replay jumps
     def find_index(self, stc):
         """cPtsIndex::FindIndex: the frame handed out since the last
-        Empty() whose 32 bit PTS is closest to the STC (with rollover);
-        the last result when nothing was handed out."""
+        Empty() (the last --pts-index ones) whose 32 bit PTS is closest to
+        the STC (with rollover); the last result when nothing was handed
+        out."""
         if not self.pts_index:
             return self.last_found
         pts = (stc if stc is not None else 0) & 0xffffffff
         best, idx = None, self.last_found
-        for p, i in self.pts_index:
+        for p, i, _ in self.pts_index:
             d = abs(p - pts)
             if d > 0x7fffffff:
                 d = 0xffffffff - d
@@ -844,7 +879,7 @@ class MockVdr:
         self.paused = False
         self.still = True
         self.still_idx = idx
-        self.pts_index = [(ch.keyframes[idx][0] & 0xffffffff, idx)]
+        self.pts_index = [(ch.keyframes[idx][0] & 0xffffffff, idx, self.frames_out)]
 
     def check_still(self, idx):
         """Not VDR: asks the client what it shows a while after a still."""
@@ -995,6 +1030,9 @@ def main():
     ap.add_argument("--read-ahead", type=float, default=0.0,
                     help="seconds of stream sent at once after a jump, as VDR does in "
                          "replay (it hands frames out as fast as the client takes them)")
+    ap.add_argument("--pts-index", type=int, default=1024,
+                    help="frames VDR remembers for finding the position reported by the "
+                         "client (cPtsIndex, PTSINDEX_ENTRIES)")
     ap.add_argument("--skip", type=float, default=15.0,
                     help="skip distance of keys 1/3 and Green/Yellow in seconds")
     args = ap.parse_args()

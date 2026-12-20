@@ -110,16 +110,29 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   pacing is on the server side.
 - **The progress display runs ahead when more than 1024 frames are buffered**: `cPtsIndex`
   keeps the last 1024 frames handed to the device. When the data between VDR and the screen
-  holds more (plugin queue 2 MB, socket buffers, the client's 8 MiB, mpv's demuxer cache),
+  holds more (plugin queue 2 MB, socket buffers, the client's buffer, mpv's demuxer cache),
   `FindFrameNumber` finds nothing at or before the STC, falls back to `FindIndex`, and the
   progress shows the oldest frame still in the list: ahead of the picture, racing while the
   buffers fill (10 s in 1.5 s after a mark jump, 2026-12-20). 1024 frames of the SD MPEG-2
-  test recording (2.6 Mbit/s) are only 13 MB; on the LAN about 11.5 MB were in flight. A
+  test recording (2.6 Mbit/s) are only 13 MB; on the LAN about 11.5 MB were in flight, 8 MiB
+  of them in the client, which now holds 3 s instead (next point). A
   proxy with 5 MB of its own socket buffer made it race; with 64 KB socket buffers and
   250 KB queued (40 ms, 20 Mbit/s, also with 300 ms stalls every 3-5 s like retransmissions
   after packet loss) the display was right. Low bitrates and 50 fps channels (1024 frames =
   20 s) are the most exposed; a link that buffers megabytes (bufferbloat, large TCP send
   buffers) can tip it.
+- **With more than 1024 frames buffered, jumps and rewind start ahead of the picture, too**:
+  `Empty()` and the skips look the STC up in the same list and get its oldest frame. Real VDR
+  2.8.4 behind a powerline link (3 ms round trip), 720p50 H.264 at 2.8 Mbit/s (1024 frames =
+  20.5 s), 2026-12-20: about 12.7 MB = 36 s were in flight, Yellow (+60 s) jumped 76 s and rewind began 12 s ahead of the screen.
+  A skip back shorter than the error lands ahead of the picture. 4.3 MB (12 s) of that were
+  outside the client's 8 MiB buffer, so in replay the client now also limits its buffer to 3 s
+  of playing time (`kReplayBuffer`). Same recording and server with the limit: 16 s in flight,
+  Yellow jumped 60.06 s, rewind began 0.9 s before the last reported position. Below about
+  2 Mbit/s at 50 fps the rest alone can still exceed the list. Live TV keeps the size limit only: it comes in real time, and the server
+  drops data when the client blocks.
+- **The PTS jump at cut marks without a flush** ("Skip edited parts"), so buffered playing
+  time is the sum of the small steps between PTS, not last minus first (`StreamBuffer::advance`).
 - **The pictures VDR still has buffered then trickle out** (an H.264 HD recording,
   2026-12-13): VDR reads ahead into a 2.5 MB ring buffer (`PLAYERBUFSIZE`), about 18 HD
   I-frames of 160-250 KB. The 48 pictures before the end of the read came within 0.6 s; once
@@ -147,8 +160,8 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   `cPtsIndex`: further jumps from a still never depend on the reported position.
 - **Replay to a remote client is paced only by TCP backpressure**: without a local frontend
   the plugin's `Poll` checks the writer queues (2 MB per client, `cTcpWriter`) and nothing
-  else, and the client buffers up to 8 MiB. So right after a jump VDR hands out (and puts
-  into `cPtsIndex`) many seconds of the recording before the first picture is on screen,
+  else, and the client buffers up to 3 s (at most 8 MiB). So right after a jump VDR hands
+  out (and puts into `cPtsIndex`) many seconds of the recording before the first picture is on screen,
   and a position that is stale or wrong in that time picks a frame far from the one shown.
   `GetSTC` waits 300 ms (`REMOTE_STC_TIMEOUT`) and then gives VDR -1, as a 32 bit PTS
   0xFFFFFFFF: `FindIndex` then picks the frame closest to that by rollover distance, the
