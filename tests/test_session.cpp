@@ -3,6 +3,8 @@
 #include "session.h"
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 
 using namespace vdrfe;
 
@@ -200,16 +202,86 @@ TEST(session_iframe_trick_mode_retimes_and_reports_real_stc)
   f.s.handle_line("GETSTC");
   CHECK_EQ(f.sent.back(), std::string("STC 720000"));
   f.s.handle_line("DISCARD 2000 0");
-  // nothing shown yet after the flush: still the last position
+  // nothing shown yet after the flush: 2 s before the last position
   f.player.stc_value = -1;
   f.s.handle_line("GETSTC");
-  CHECK_EQ(f.sent.back(), std::string("STC 720000"));
+  CHECK_EQ(f.sent.back(), std::string("STC 540000"));
   f.player.stc_value = 123;
   f.s.handle_line("GETSTC");
   CHECK_EQ(f.sent.back(), std::string("STC 123"));
   // normal play data is not touched
   f.frame(2000, video_pes(555555));
   CHECK_EQ(TsRetimer::read_ts(&f.player.data[376 + 13]), 555555);
+}
+
+TEST(session_reports_position_before_first_picture_of_new_stream)
+{
+  // VDR 2.8 with "Pause at last mark": Play from the still picture at the
+  // last cut mark sends the mark's frame again and asks for the STC on
+  // every frame until it reaches that frame. The old position (the still,
+  // the same frame) paused replay before the new stream showed anything.
+  // Until a picture is shown, the client reports 2 s before the frame
+  // expected first.
+  Fixture f;
+  f.frame(0, psi_header());
+  f.frame(376, video_pes(3242855324));
+  f.player.stc_value = 3242855324;  // the still picture is shown
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 3242855324"));
+  f.s.handle_line("DISCARD 564 0");
+  f.player.stc_value = -1;  // nothing of the new stream shown yet
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 3242675324"));  // no data: before the last
+  f.frame(564, video_pes(3243035324));
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 3242855324"));  // before the first new PTS
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 3242855324"));  // no drift
+  f.player.stc_value = 3243035324;  // now shown
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 3243035324"));
+  // first PTS near 0: wraps to the end of the 33 bit range
+  f.s.handle_line("DISCARD 752 0");
+  f.player.stc_value = -1;
+  f.frame(752, video_pes(0));
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 8589754592"));
+}
+
+TEST(session_position_request_waits_for_the_new_data_after_a_flush)
+{
+  // The plugin writes stream data from its own queue, behind the control
+  // lines: the first GETSTC after a flush can come before the new frame.
+  // The first one of a stream waits for it (briefly), and nothing stale
+  // is pushed meanwhile.
+  Fixture f;
+  f.frame(0, psi_header());
+  f.frame(376, video_pes(3242855324));
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 900000"));
+  f.s.handle_line("DISCARD 564 0");
+  f.player.stc_value = -1;
+  CHECK(f.s.stc_push_line().empty());  // only the old position known
+  std::thread data([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    f.frame(564, video_pes(3242855324));
+  });
+  auto t0 = std::chrono::steady_clock::now();
+  f.s.handle_line("GETSTC");
+  auto waited = std::chrono::steady_clock::now() - t0;
+  data.join();
+  CHECK_EQ(f.sent.back(), std::string("STC 3242675324"));
+  CHECK(waited >= std::chrono::milliseconds(20));
+  CHECK(waited < std::chrono::milliseconds(Session::kFirstDataWaitMs));
+  CHECK_EQ(f.s.stc_push_line(), std::string("STC 3242675324"));
+  // no data at all: one wait per stream, then before the last position
+  // at once
+  f.s.handle_line("DISCARD 752 0");
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 3242675324"));
+  t0 = std::chrono::steady_clock::now();
+  f.s.handle_line("GETSTC");
+  CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50));
 }
 
 TEST(session_old_pes_recording_after_live_ts)

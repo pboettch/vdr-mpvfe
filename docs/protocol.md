@@ -145,9 +145,16 @@ with a timestamp-driven player:
 
 `GETSTC` goes to all connected frontends; the server takes the first
 `STC` reply. VDR resumes replay after trick play (and saves the resume
-point) at the frame closest to it. After any flush vdr-mpvfe keeps
-answering with the last position until the next picture is on screen
-(mpv's position is 0 until then, which would send VDR to the start).
+point) at the frame closest to it. After a flush nothing is on screen
+until the next picture (mpv's position is 0 until then, which would send
+VDR to the start). Outside trick play vdr-mpvfe then answers 2 s before
+the frame expected first: the first PTS of the new data, or the last
+position while no data has arrived. VDR 2.8 compares every answer with
+the last cut mark after Play there, and the last position (the still
+picture at that mark) paused replay before anything was shown. The first
+`GETSTC` after a flush waits up to 150 ms for the new data, which comes
+on the data connection 25-40 ms behind the control lines. Unasked `STC`
+lines (below) are sent only once something of the new stream is known.
 
 The plugin does not match replies to requests: `GetSTC` clears its
 future, sends `GETSTC` and waits (300 ms) for the next `STC` line from any

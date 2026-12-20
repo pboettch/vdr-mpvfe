@@ -14,6 +14,7 @@
 
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -121,6 +122,11 @@ public:
                                 std::chrono::steady_clock::now());
   static constexpr int kStcPushMs       = 3;
   static constexpr int kStcPushWindowMs = 250;
+  // A GETSTC right after a flush can come before the new data: the plugin
+  // writes data from its own queue, 30-40 ms behind the control lines on a
+  // LAN. Before answering the first one of a stream, wait this long at most
+  // for the new data (VDR gives up on an answer after 300 ms).
+  static constexpr int kFirstDataWaitMs = 150;
   // Called after each GETSTC answered (wakes the pushing thread).
   std::function<void()> on_stc_poll;
 
@@ -140,7 +146,10 @@ private:
   void discard(uint64_t index);
   void apply_trick_speed(int speed, bool backwards);
   void restart_locked();
-  int64_t current_stc(bool tight_polling);
+  // `fresh` (optional): false when the value is only the last position
+  // repeated, as nothing of the current stream is known yet
+  int64_t current_stc(bool tight_polling, bool *fresh = nullptr);
+  void    wait_for_stream_data();
   bool    note_stc_poll(std::chrono::steady_clock::time_point now);
 
   IPlayer &player_;
@@ -165,6 +174,10 @@ private:
   std::chrono::steady_clock::time_point last_data_{};  // last stream data
   uint64_t   ended_gen_   = UINT64_MAX;  // generation ended by tick()
   int64_t    last_stc_    = -1;  // last position reported to the server
+  int64_t    gen_pts_     = -1;  // first PTS in this stream's data (-1: none yet)
+  std::condition_variable data_cv_;  // gen_pts_ found
+  uint64_t   waited_gen_  = UINT64_MAX;  // stream for which GETSTC waited
+  uint64_t   first_pts_logged_gen_ = UINT64_MAX;
   // GETSTC in a tight loop: VDR at the start or end of a recording in trick
   // play (cDvbPlayer::Action). Other users (progress display, Empty()) poll
   // a few times a second at most.

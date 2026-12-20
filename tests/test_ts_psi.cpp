@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "minitest.h"
 #include "ts_psi.h"
+#include "ts_retime.h"
 
 #include <string>
 
@@ -83,4 +84,35 @@ TEST(psi_tracks_active_audio_pid)
   c.clear();
   CHECK(c.psi().empty());
   CHECK_EQ(c.active_audio_pid(), -1);
+}
+
+TEST(first_pts_in_ts_packets)
+{
+  // PAT, then a video PES start behind an adaptation field
+  std::vector<uint8_t> v = packet_from_hex(kPat);
+  std::vector<uint8_t> video(188, 0xff);
+  const uint8_t h[] = {0x47, 0x41, 0x00, 0x30, 7, 0x50, 0, 0, 0, 0, 0, 0,
+                       0, 0, 1, 0xe0, 0, 0, 0x80, 0x80, 5};
+  std::copy(std::begin(h), std::end(h), video.begin());
+  TsRetimer::write_ts(&video[21], 2, 3242855324);
+  v.insert(v.end(), video.begin(), video.end());
+  CHECK_EQ(first_pts(v.data(), v.size(), true), int64_t(3242855324));
+  // the PES header without the PTS flag: nothing
+  video[19] = 0x00;
+  CHECK_EQ(first_pts(video.data(), video.size(), true), int64_t(-1));
+  // a start code in a packet without the payload unit start bit is no header
+  video[19] = 0x80;
+  video[1]  = 0x01;
+  CHECK_EQ(first_pts(video.data(), video.size(), true), int64_t(-1));
+}
+
+TEST(first_pts_in_pes_stream)
+{
+  // MPEG-2 pack header, a padding PES, then MPEG audio with a PTS above 2^32
+  std::vector<uint8_t> v = {0, 0, 1, 0xba, 0x44, 0, 4, 0, 4, 1, 1, 0x89, 0xc3, 0xf8,
+                            0, 0, 1, 0xbe, 0, 2, 0xff, 0xff,
+                            0, 0, 1, 0xc0, 0, 8, 0x80, 0x80, 5, 0, 0, 0, 0, 0};
+  TsRetimer::write_ts(&v[31], 2, (int64_t(1) << 32) + 5);
+  CHECK_EQ(first_pts(v.data(), v.size(), false), (int64_t(1) << 32) + 5);
+  CHECK_EQ(first_pts(v.data(), 30, false), int64_t(-1));  // header cut off
 }

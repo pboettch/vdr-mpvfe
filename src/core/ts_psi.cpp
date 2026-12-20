@@ -12,6 +12,63 @@ PayloadKind classify_payload(const uint8_t *p, size_t n)
   return PayloadKind::Unknown;
 }
 
+namespace {
+
+// PES header at `q` (`n` bytes available): its PTS, or -1. Audio, video
+// and private stream 1 (AC-3, subtitles) with an MPEG-2 PES header.
+int64_t pes_pts(const uint8_t *q, size_t n)
+{
+  if (n < 14 || q[0] != 0 || q[1] != 0 || q[2] != 1)
+    return -1;
+  bool es = q[3] == 0xbd || (q[3] >= 0xc0 && q[3] <= 0xef);
+  if (!es || (q[6] & 0xc0) != 0x80 || !(q[7] & 0x80))
+    return -1;
+  return (int64_t(q[9] & 0x0e) << 29) | (int64_t(q[10]) << 22) |
+         (int64_t(q[11] & 0xfe) << 14) | (int64_t(q[12]) << 7) | (int64_t(q[13]) >> 1);
+}
+
+} // namespace
+
+int64_t first_pts(const uint8_t *p, size_t n, bool ts)
+{
+  if (ts) {
+    for (size_t i = 0; i + kTsPacketSize <= n; i += kTsPacketSize) {
+      const uint8_t *k = p + i;
+      if (k[0] != 0x47 || !(k[1] & 0x40) || !(k[3] & 0x10))
+        continue;  // no sync, no payload unit start, or no payload
+      size_t off = 4;
+      if (k[3] & 0x20)
+        off += 1 + size_t(k[4]);  // adaptation field
+      if (off >= kTsPacketSize)
+        continue;
+      int64_t pts = pes_pts(k + off, kTsPacketSize - off);
+      if (pts >= 0)
+        return pts;
+    }
+    return -1;
+  }
+  size_t off = 0;
+  while (off + 6 <= n) {
+    const uint8_t *q = p + off;
+    if (q[0] != 0 || q[1] != 0 || q[2] != 1)
+      return -1;  // not at a header: give up rather than guess
+    if (q[3] == 0xba) {  // pack header, MPEG-2 or MPEG-1
+      if (off + 14 > n)
+        return -1;
+      off += (q[4] & 0xc0) == 0x40 ? 14 + (q[13] & 7) : 12;
+      continue;
+    }
+    int64_t pts = pes_pts(q, n - off);
+    if (pts >= 0)
+      return pts;
+    size_t len = (size_t(q[4]) << 8) | q[5];
+    if (len == 0)
+      return -1;  // unbounded video PES without a PTS
+    off += 6 + len;
+  }
+  return -1;
+}
+
 bool TsPsiCache::EsInfo::is_audio() const
 {
   switch (stream_type) {

@@ -66,6 +66,32 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   it and measures nothing useful. Other 2.8 changes: `FindIndex` ignores STC 0 outside still
   mode, and the end/start loop also asks `DeviceDrain()`. Sources: sources.debian.org has
   2.8.4 (git.tvdr.de needs JavaScript).
+- **VDR 2.8: Play at the last cut mark froze replay before anything was shown** (vdr-portal.de
+  thread 137622, 2026-12; reproduced with VDR 2.8.4 and either setting above). Key 9 jumps to
+  the mark as a still picture ("Pause on mark jump"). Play then calls `Empty()` (DISCARD),
+  reads the mark's frame again, which sets `EndPts`, and asks for the STC. Nothing of the new
+  stream was on screen yet, so the client repeated its last position, the still picture.
+  VDR took that as "STC reached `EndPts`", sent `TRICKSPEED 0` at once, and the screen stayed
+  black until a second Play. Until the first picture of a new stream is shown the client now
+  reports 2 s before the frame expected first: the first PTS of the new data, or else the
+  last position (`Session::current_stc`). Neither "the old position" nor "one tick before
+  it" is enough: a mark set in the editor can be any frame, and `EndPts` is that frame's first
+  PTS. In the test recording the mark was a B-frame 4 frames (160 ms) before the I-frame VDR
+  shows as the still picture. `FindIndex`/`FindFrameNumber` only know frames sent since the
+  flush, so a position before all of them still maps to the first one (resume, progress,
+  jumps).
+- **The data connection runs 25-40 ms behind the control connection** (LAN, measured: the
+  in-band DISCARD came 37-40 ms after the control one). A GETSTC right after a flush usually
+  comes before the new data. The first GETSTC of a stream waits up to 150 ms for it
+  (`Session::wait_for_stream_data`; VDR gives up after 300 ms). After Play from a still at the
+  last mark the first frame does not arrive at all before the next frames follow, and VDR
+  asks before sending them, so the wait cannot replace the margin above.
+- **Starting replay just after the last mark shows a wrong progress time** (VDR 2.8.4,
+  `PLAY 78 5:02:30`, mark at 5:02:20): the display said 5:02:50 when 5:02:33 was on screen
+  and then caught up at half speed. The client's STC was right, the recording's index and
+  PTS are clean, and the same happened with an older client and with both replay settings
+  off; mid-recording, 5:10:00 and 3:35:00 (inside a cut part) were right. Not explained, but
+  not caused by the client.
 - **The pictures VDR still has buffered then trickle out** (an H.264 HD recording,
   2026-12-13): VDR reads ahead into a 2.5 MB ring buffer (`PLAYERBUFSIZE`), about 18 HD
   I-frames of 160-250 KB. The 48 pictures before the end of the read came within 0.6 s; once
@@ -262,7 +288,9 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   TRICKSPEED, video-only I-frames, trick play starting and resuming at the keyframe nearest to
   the client's STC, position polling during trick play and for a while after Play, the trickle
   of buffered pictures at the start of a recording, the per-frame polling before the last cut
-  mark (`--last-mark`, VDR 2.8). `--rtt-ms` makes every control line take effect late, like a
+  mark (`--last-mark`, VDR 2.8, with `EndPts` 4 frames before the mark's I-frame, and key 9
+  to jump there), the data lagging the control lines (`--data-lag-ms`) and the first frame
+  after Play from a still held back until the next one. `--rtt-ms` makes every control line take effect late, like a
   slow link: each GETSTC then costs a round trip, lines in flight still follow closely. A mock that started trick play at its send
   position made a correct client fail; a mock that stopped sending at the first frame made a
   fix pass that never triggered on the real VDR.

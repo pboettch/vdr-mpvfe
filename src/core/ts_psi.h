@@ -18,6 +18,11 @@ enum class PayloadKind { Unknown, TransportStream, Pes };
 // Classify the start of a payload (0x47 sync byte or 00 00 01 start code).
 PayloadKind classify_payload(const uint8_t *p, size_t n);
 
+// PTS (33 bit) of the first PES packet with a PTS that starts in `p`: TS
+// packets (`ts`) or a PES stream (MPEG-2 PES headers). Any stream, like
+// VDR's TsGetPts(). -1 if there is none.
+int64_t first_pts(const uint8_t *p, size_t n, bool ts);
+
 class TsPsiCache {
 public:
   // Inspect TS packets (n should be a multiple of 188; a trailing partial

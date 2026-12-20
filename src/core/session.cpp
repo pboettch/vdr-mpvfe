@@ -14,6 +14,16 @@ namespace {
 
 // how long one I-frame stands for in trick play: 12 frames at 25 fps
 constexpr int64_t kIFrameShow = 12 * 3600;
+constexpr int64_t kPtsMask   = (int64_t(1) << 33) - 1;  // 33 bit PTS
+// Before the first picture of a new stream the position reported lies this
+// far before the frame VDR is expected to send first: VDR's cut mark frame
+// (EndPts) can be a B-frame shown before the I-frame VDR resumes at, or its
+// first PTS an audio one. VDR's FindIndex() only knows frames sent since
+// the flush, so it still finds the first one.
+constexpr int64_t kBeforeFirst = 2 * 90000;
+
+// set while the data thread handles an in-band control line
+thread_local bool in_band_line = false;
 
 // Is `codec` an entry of the comma separated list?
 bool has_codec(const std::string &list, const std::string &codec)
@@ -104,6 +114,7 @@ void Session::restart_locked()
   gen_            = player_.restart_stream({});
   need_psi_       = true;   // if the new data is TS (decided on arrival)
   stream_started_ = false;  // live TV is TS, old recordings PES: check again
+  gen_pts_        = -1;
   retime_.reset_timeline();
   silent_.reset();
 }
@@ -122,9 +133,16 @@ std::string Session::stc_push_line(std::chrono::steady_clock::time_point now)
     if (now >= push_until_)
       return {};
     tight = tight_;
-    stats_.stc_pushes++;
   }
-  return "STC " + std::to_string(current_stc(tight));
+  // never push the old position after a flush: the plugin takes any STC
+  // line as the answer to its next request
+  bool fresh = false;
+  int64_t stc = current_stc(tight, &fresh);
+  if (!fresh)
+    return {};
+  std::lock_guard<std::mutex> lk(mutex_);
+  stats_.stc_pushes++;
+  return "STC " + std::to_string(stc);
 }
 
 bool Session::note_stc_poll(std::chrono::steady_clock::time_point now)
@@ -137,9 +155,31 @@ bool Session::note_stc_poll(std::chrono::steady_clock::time_point now)
   return tight;
 }
 
-int64_t Session::current_stc(bool tight_polling)
+void Session::wait_for_stream_data()
+{
+  if (in_band_line || player_.stc() >= 0)
+    return;  // the data thread itself, or a picture is on screen
+  std::unique_lock<std::mutex> lk(mutex_);
+  if (!format_known_ || retime_.active() || gen_pts_ >= 0 || waited_gen_ == gen_)
+    return;
+  waited_gen_  = gen_;
+  uint64_t gen = gen_;
+  auto t0      = std::chrono::steady_clock::now();
+  bool got     = data_cv_.wait_for(lk, std::chrono::milliseconds(kFirstDataWaitMs),
+                                   [&] { return gen_ != gen || gen_pts_ >= 0; });
+  auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+  log(2, got ? "position request right after a flush: the new data came " +
+                   std::to_string(ms) + " ms later"
+             : "position request right after a flush: no new data within " +
+                   std::to_string(kFirstDataWaitMs) + " ms");
+}
+
+int64_t Session::current_stc(bool tight_polling, bool *fresh)
 {
   int64_t stc = player_.stc();
+  if (fresh)
+    *fresh = true;
   std::lock_guard<std::mutex> lk(mutex_);
   if (tight_polling && retime_.active() && retime_.last_picture().second >= 0) {
     // VDR has reached the start (or end) of the recording and waits for
@@ -163,11 +203,32 @@ int64_t Session::current_stc(bool tight_polling)
     if (o >= 0)
       stc = o;
   }
-  // After a flush nothing is on screen until the first new picture: keep
-  // reporting the last position (VDR resumes, and saves the resume point,
-  // at the picture closest to the STC; 0 would be a jump to nowhere).
-  if (stc < 0)
-    return last_stc_;
+  // After a flush nothing is on screen until the first new picture. VDR
+  // 2.8 then may compare every STC with the frame at the last cut mark
+  // (EndPts, "Pause at last mark" / "Skip edited parts"): Play at that
+  // mark sends the mark's frame and asks before sending more, so any
+  // position at or after the mark pauses replay for good before a picture
+  // of the new stream was shown. Report one kBeforeFirst before the frame
+  // expected first: the first PTS of the new data once it is here, else
+  // the last position (VDR resumes at the frame closest to it). Outside
+  // trick play only; 0 would be a jump to the start (lessons.md).
+  if (stc < 0) {
+    if (retime_.active())
+      return last_stc_;
+    if (gen_pts_ >= 0) {
+      if (first_pts_logged_gen_ != gen_) {
+        first_pts_logged_gen_ = gen_;
+        log(2, "no picture of the new stream shown yet: reporting a position "
+               "before its first one");
+      }
+      last_stc_ = gen_pts_;  // where it will be once that picture is shown
+    } else if (fresh) {
+      *fresh = false;  // only the old position: never pushed unasked
+    }
+    if (last_stc_ < 0)
+      return last_stc_;
+    return (last_stc_ - kBeforeFirst) & kPtsMask;
+  }
   last_stc_ = stc;
   return stc;
 }
@@ -273,6 +334,7 @@ void Session::handle_line(const std::string &line)
   } else if (starts_with(line, "GETSTC")) {
     auto now   = std::chrono::steady_clock::now();
     bool tight = note_stc_poll(now);
+    wait_for_stream_data();
     send_("STC " + std::to_string(current_stc(tight)));
     {
       std::lock_guard<std::mutex> lk(mutex_);
@@ -421,8 +483,11 @@ void Session::handle_frame(DataFrame &&f)
       s.resize(e);
     while (!s.empty() && s.back() == '\0')
       s.pop_back();
-    if (!s.empty())
+    if (!s.empty()) {
+      in_band_line = true;  // a GETSTC here must not wait for data
       handle_line(s);
+      in_band_line = false;
+    }
     return;
   }
   if (f.stream != kSidVdr)
@@ -467,6 +532,13 @@ void Session::handle_frame(DataFrame &&f)
       }
       if (!ts_mode_)
         need_psi_ = false;
+    }
+    if (gen_pts_ < 0 && format_known_ && !f.payload.empty()) {
+      gen_pts_ = first_pts(f.payload.data(), f.payload.size(), ts_mode_);
+      if (gen_pts_ >= 0) {
+        log(3, "first PTS of stream " + std::to_string(gen_) + ": " + std::to_string(gen_pts_));
+        data_cv_.notify_all();
+      }
     }
     if (ts_mode_ && need_psi_ && !f.payload.empty()) {
       // After a flush the demuxer starts from scratch. If the new data

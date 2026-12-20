@@ -17,6 +17,8 @@ Keys (XKeySym names as sent by vdr-sxfe / vdr-mpvfe, or direct VDR keys):
     a / Audio       next audio track         i / Info               info bar
     1 / 3           skip back / forward (--skip; when paused: still picture)
     F2 / F3         Green / Yellow: skip back / forward and play
+    9               jump to the next cut mark (--last-mark): a still picture,
+                    as with VDR's default "Pause on mark jump"
 Every received message is logged as a JSON line (--log) for automated tests.
 """
 
@@ -240,9 +242,14 @@ class MockVdr:
         self.mark_armed = None    # (time, bytes sent) when the mark was read
         self.mark_done = False
         self.mark_polls = 0
+        self.end_pts = None       # VDR's EndPts: the PTS of the mark's frame
         if args.last_mark is not None:
             kf = self.channels[0].keyframes
             self.mark = min(kf, key=lambda k: abs(k[0] - kf[0][0] - args.last_mark * 90000))
+            # A mark set by the editor is any frame; VDR shows (and resumes
+            # at) the I-frame after it, but EndPts is that frame's first
+            # PTS, a B-frame shown before the I-frame (measured: 4 frames).
+            self.end_pts = self.mark[0] - 4 * 3600
         self.menu_open = False
         self.menu_sel = 0
         self.menu_items = ["Channel up", "Channel down", "Pause / play",
@@ -272,6 +279,15 @@ class MockVdr:
         self.still = False        # pmStill: one picture shown (paused + skip)
         self.still_idx = 0
         self.burst = 0.0          # seconds to send at once (read-ahead)
+        # after Empty() VDR's first frame reaches the client only together
+        # with the next one (seen with Play at the last cut mark, VDR 2.8.4):
+        # the first chunk after Play from a still waits for the second
+        self.hold_first = False
+        self.held = b""
+        self.data_queue = None
+        if args.data_lag_ms > 0:
+            self.data_queue = queue.Queue()
+            threading.Thread(target=self.data_sender, daemon=True).start()
 
     # ---------------------------------------------------------- logging
     def event(self, kind, **kw):
@@ -410,6 +426,22 @@ class MockVdr:
                     c.send(line)
 
     def send_data(self, pos, payload, sid=0):
+        if self.data_queue is not None:
+            # --data-lag-ms: the data connection runs behind the control one
+            self.data_queue.put((time.monotonic() + self.args.data_lag_ms / 1000.0,
+                                 pos, payload, sid))
+            return
+        self.send_data_now(pos, payload, sid)
+
+    def data_sender(self):
+        while True:
+            t, pos, payload, sid = self.data_queue.get()
+            d = t - time.monotonic()
+            if d > 0:
+                time.sleep(d)
+            self.send_data_now(pos, payload, sid)
+
+    def send_data_now(self, pos, payload, sid=0):
         hdr = struct.pack(">QIB", pos, len(payload), sid)
         with self.lock:
             clients = list(self.clients.values())
@@ -437,12 +469,12 @@ class MockVdr:
                 # the player loop, i.e. one round trip per frame played
                 stc = self.get_stc(0.5)
                 self.mark_polls += 1
-                if stc is not None and stc >= self.mark[0]:
+                if stc is not None and stc >= self.end_pts:
                     t0, sent0 = self.mark_armed
                     self.mark_done = True
                     self.paused = True  # DeviceFreeze()
                     self.broadcast("TRICKSPEED 0")
-                    elapsed = time.time() - t0
+                    elapsed = max(time.time() - t0, 0.001)
                     self.event("last_mark_pause", stc=stc, polls=self.mark_polls,
                                elapsed=round(elapsed, 2),
                                rate=round((self.pos - sent0) / elapsed / self.channels[0].rate, 2))
@@ -526,8 +558,14 @@ class MockVdr:
                                 continue
                             out += pkt
                         data = bytes(out)
-                    self.send_data(self.pos, data)
-                    self.pos += len(data)
+                    if self.hold_first:
+                        self.hold_first = False
+                        self.held = data
+                    else:
+                        if self.held:
+                            data, self.held = self.held + data, b""
+                        self.send_data(self.pos, data)
+                        self.pos += len(data)
             if not data:
                 time.sleep(wait)
                 t_next = time.monotonic()
@@ -566,6 +604,7 @@ class MockVdr:
         "XKeySym XF86AudioPlay": "Play", "Play": "Play",
         "XKeySym 1": "1", "1": "1", "XKeySym 3": "3", "3": "3",
         "XKeySym F2": "Green", "Green": "Green", "XKeySym F3": "Yellow", "Yellow": "Yellow",
+        "XKeySym 9": "9", "9": "9",
     }
 
     def on_key(self, key):
@@ -604,6 +643,8 @@ class MockVdr:
             fn = self.mark_move if k in ("1", "3") else self.skip_seconds
             threading.Thread(target=fn, daemon=True,
                              args=(-1 if k in ("1", "Green") else 1,)).start()
+        elif k == "9" and not self.trick:
+            threading.Thread(target=self.mark_jump, daemon=True).start()
         elif k == "Audio":
             self.next_audio()
         elif k == "Info":
@@ -716,6 +757,7 @@ class MockVdr:
         """cDvbPlayer::Empty() -> cXinelibDevice::Clear(): TrickSpeed(-1)
         (TRICKSPEED 1 when paused), DISCARD, STILL 0."""
         self.pts_index = []
+        self.hold_first, self.held = False, b""
         if self.paused or self.still:
             self.broadcast("TRICKSPEED 1")
         self.clear()
@@ -752,6 +794,28 @@ class MockVdr:
                 self.burst = self.args.read_ahead
         if still:
             threading.Thread(target=self.check_still, daemon=True, args=(idx,)).start()
+
+    def mark_jump(self):
+        """Key 9 (kMarkJumpForward) with "Pause on mark jump" (VDR's
+        default): cReplayControl::MarkJump -> Goto(mark, true), a still
+        picture at the next mark. The only mark here is --last-mark (first
+        channel). Reading the mark's frame again arms the polling again
+        (VDR 2.8: AtLastMark, then EndPts), also after Play from the still."""
+        stc = self.get_stc()
+        with self.lock:
+            ch = self.channels[self.cur]
+            if not self.mark or self.cur != 0:
+                return
+            idx = [k[1] for k in ch.keyframes].index(self.mark[1])
+            cur = self.find_index(stc)
+            if cur >= idx:
+                return
+            self.event("mark_jump", stc=stc, from_pts=ch.keyframes[cur][0], to_pts=self.mark[0])
+            self.empty()
+            self.still_picture(idx)
+            self.mark_armed = None
+            self.mark_done = False
+        threading.Thread(target=self.check_still, daemon=True, args=(idx,)).start()
 
     def still_picture(self, idx):
         """cXinelibDevice::StillPicture for a TS recording: ResumeOutput
@@ -803,6 +867,8 @@ class MockVdr:
                 self.still = False
                 self.offset = ch.keyframes[self.still_idx][1]
                 self.burst = self.args.read_ahead
+                self.hold_first = True
+                self.held = b""
             self.paused = False
             self.broadcast("TRICKSPEED 1")
         self.event("play")
@@ -908,6 +974,9 @@ def main():
     ap.add_argument("--last-mark", type=float,
                     help="replay with a last cut mark this many seconds into the first "
                          "channel, VDR 2.8 with 'Pause at last mark'")
+    ap.add_argument("--data-lag-ms", type=int, default=0,
+                    help="deliver stream data this late after control lines: the plugin "
+                         "writes data from its own queue (30-40 ms behind on a LAN)")
     ap.add_argument("--replay", action="store_true",
                     help="replay mode (LIVE 0) instead of live TV")
     ap.add_argument("--read-ahead", type=float, default=0.0,

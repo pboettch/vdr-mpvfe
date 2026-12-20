@@ -13,7 +13,7 @@ deinterlacing, Wayland, X11 and Windows support.
 
 ## Status
 
-Works against VDR 2.6 / xineliboutput 2.3 (TCP transport):
+Works against VDR 2.6 and 2.8 / xineliboutput 2.3 (TCP transport):
 
 * live TV and replay, H.264/HEVC/MPEG-2 video, AC-3/E-AC-3/AAC/MP2 audio
 * VDR OSD (palette and true-color skins) scaled to the window, blended over
@@ -33,7 +33,12 @@ Works against VDR 2.6 / xineliboutput 2.3 (TCP transport):
 * slow links (VPN, DSL): VDR's position requests are answered ahead of
   time, so replay should not stall where VDR 2.8 asks once per frame
   (before the last cut mark with "Pause at last mark" or "Skip edited
-  parts"); tested against the mock's model of VDR 2.8, not a real 2.8.
+  parts"); tested against the mock's model of VDR 2.8 over a slow link.
+  On a LAN, VDR 2.8.4 asked 450-1000 times a second there and replay ran
+  at normal speed after the first picture stood for about 2 s
+* VDR 2.8 jump to the last cut mark (key 9) and Play with "Pause at last
+  mark" or "Skip edited parts": plays up to the mark and pauses there
+  (with earlier versions the picture stayed black until a second Play)
   Against a real VDR 2.6.9 with answers delayed 40 ms, VDR got its
   position ~500 times a second instead of 23
 * Linux (Wayland, X11) and Windows builds
@@ -224,7 +229,9 @@ ctest --test-dir build --output-on-failure
   `--passthrough` hands E-AC-3 to the audio output as IEC 61937 bursts
   and keeps that output open through fast forward/rewind, that jumps in
   a paused replay (keys 1/3) show VDR's still picture and Play continues
-  from there, and, on Xvfb, that the mouse pointer hides over the
+  from there, that Play after a jump to the last cut mark (key 9, VDR 2.8
+  polling, data 40 ms behind the control lines) shows a picture before
+  VDR pauses at the mark, and, on Xvfb, that the mouse pointer hides over the
   fullscreen window. The HD test channel uses open GOPs (non-IDR
   keyframes) like broadcasts. Needs Python 3, Pillow and ffmpeg; Xvfb
   for the pointer check (skipped without it).
