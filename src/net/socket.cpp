@@ -25,6 +25,11 @@ using socklen_t = int;
 #  include <unistd.h>
 #  define CLOSESOCK ::close
 #  define SOCK_ERRNO errno
+// macOS: older SDKs lack MSG_NOSIGNAL; SO_NOSIGPIPE on the socket (set in
+// connect) keeps a write to a closed connection from raising SIGPIPE there.
+#  ifndef MSG_NOSIGNAL
+#    define MSG_NOSIGNAL 0
+#  endif
 #endif
 
 namespace vdrfe::net {
@@ -112,6 +117,10 @@ bool TcpSocket::connect(const std::string &host, int port, int timeout_ms, std::
     native_socket fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
     if (fd == kInvalid)
       continue;
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
     set_blocking(fd, false);
     int r = ::connect(fd, ai->ai_addr, socklen_t(ai->ai_addrlen));
     bool ok = r == 0;

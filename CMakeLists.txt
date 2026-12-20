@@ -64,12 +64,20 @@ if(VDRFE_BUILD_CLIENT)
   if(PkgConfig_FOUND AND NOT WIN32)
     pkg_check_modules(MPV IMPORTED_TARGET mpv>=2.2)
   endif()
-  if(MPV_FOUND)
+  # Homebrew (macOS): mpv.pc requires libarchive, which is keg-only and so
+  # not on the pkg-config path. pkg-config then reports mpv's version but no
+  # flags, and MPV_FOUND is set with nothing to link: search instead.
+  if(MPV_FOUND AND MPV_LINK_LIBRARIES)
     set(VDRFE_MPV_TARGET PkgConfig::MPV)
   else()
-    # e.g. Windows with the mpv-dev package: -DMPV_DIR=C:/mpv-dev
-    find_path(MPV_INCLUDE_DIR mpv/client.h HINTS ${MPV_DIR} PATH_SUFFIXES include)
-    find_library(MPV_LIBRARY NAMES mpv libmpv mpv-2 HINTS ${MPV_DIR} PATH_SUFFIXES lib)
+    # e.g. Windows with the mpv-dev package: -DMPV_DIR=C:/mpv-dev,
+    # or macOS with Homebrew's mpv but no pkg-config
+    set(MPV_SEARCH_HINTS ${MPV_DIR})
+    if(APPLE)
+      list(APPEND MPV_SEARCH_HINTS /opt/homebrew /usr/local)
+    endif()
+    find_path(MPV_INCLUDE_DIR mpv/client.h HINTS ${MPV_SEARCH_HINTS} PATH_SUFFIXES include)
+    find_library(MPV_LIBRARY NAMES mpv libmpv mpv-2 HINTS ${MPV_SEARCH_HINTS} PATH_SUFFIXES lib)
     if(NOT MPV_INCLUDE_DIR OR NOT MPV_LIBRARY)
       message(FATAL_ERROR "libmpv not found (install libmpv-dev or set MPV_DIR)")
     endif()
