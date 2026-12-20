@@ -27,6 +27,31 @@ jobs:
           ASAN_OPTIONS: detect_leaks=0
         run: ctest --test-dir build --output-on-failure
 
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: brew install mpv ninja pkgconf dylibbundler
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      # the end-to-end test is only run on Linux
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure -R '^unit$'
+      - name: Package
+        run: |
+          mkdir -p dist/libs
+          cp build/vdr-mpvfe README.md LICENSE dist/
+          dylibbundler -od -b -x dist/vdr-mpvfe -d dist/libs -p @executable_path/libs/
+          # loads the bundled libraries: fails if bundling or signing broke them
+          dist/vdr-mpvfe --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vdr-mpvfe-macos-arm64
+          path: dist/
+
   windows:
     runs-on: windows-latest
     defaults:

@@ -89,7 +89,17 @@ cmake -S . -B build -G Ninja
 cmake --build build
 ```
 
-CI builds a Windows package (executable plus DLLs) as an artifact.
+macOS (Homebrew):
+
+```bash
+brew install cmake pkgconf mpv
+cmake -S . -B build
+cmake --build build
+```
+
+CI builds a Windows package (executable plus DLLs) and a macOS arm64
+package (executable plus dylibs) as artifacts. The macOS build is compiled
+and unit tested by CI only; playback on a Mac has not been tested yet.
 
 ## Usage
 
