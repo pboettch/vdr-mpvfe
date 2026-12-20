@@ -313,6 +313,8 @@ class MockVdr:
                 f.write(str(port))
         threading.Thread(target=self.streamer, daemon=True).start()
         threading.Thread(target=self.osd_timer, daemon=True).start()
+        if self.args.progress_poll_ms:
+            threading.Thread(target=self.progress_poller, daemon=True).start()
         while not self.stop:
             sock, addr = srv.accept()
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -652,6 +654,15 @@ class MockVdr:
         self.refresh_osd()
 
     # ---------------------------------------------------------- trick play
+    def progress_poller(self):
+        """--progress-poll-ms: VDR's replay progress display asks for the
+        position about every 100 ms while it is shown (GetFrameNumber), from
+        another thread than the player, sharing the plugin's one STC future."""
+        while not self.stop:
+            time.sleep(self.args.progress_poll_ms / 1000.0)
+            if any(c.config_ok for c in list(self.clients.values())):
+                self.get_stc(0.3)
+
     def get_stc(self, timeout=1.0):
         self.stc_event.clear()
         self.broadcast("GETSTC")
@@ -977,6 +988,8 @@ def main():
     ap.add_argument("--data-lag-ms", type=int, default=0,
                     help="deliver stream data this late after control lines: the plugin "
                          "writes data from its own queue (30-40 ms behind on a LAN)")
+    ap.add_argument("--progress-poll-ms", type=int, default=0,
+                    help="ask for the position this often, like VDR's progress display")
     ap.add_argument("--replay", action="store_true",
                     help="replay mode (LIVE 0) instead of live TV")
     ap.add_argument("--read-ahead", type=float, default=0.0,

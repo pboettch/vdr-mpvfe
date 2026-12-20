@@ -78,6 +78,7 @@ void Session::reset()
     last_stc_       = -1;
     still_          = false;
     push_until_     = {};
+    push_hold_until_ = {};
     player_.set_stream_format(false);
     audio_pid_      = -1;
     psi_.clear();
@@ -117,6 +118,7 @@ void Session::restart_locked()
   gen_pts_        = -1;
   retime_.reset_timeline();
   silent_.reset();
+  push_hold_until_ = {};  // the flush has arrived: positions are fresh again
 }
 
 void Session::set_passthrough(const std::string &codecs)
@@ -130,7 +132,7 @@ std::string Session::stc_push_line(std::chrono::steady_clock::time_point now)
   bool tight;
   {
     std::lock_guard<std::mutex> lk(mutex_);
-    if (now >= push_until_)
+    if (now >= push_until_ || now < push_hold_until_)
       return {};
     tight = tight_;
   }
@@ -153,6 +155,12 @@ bool Session::note_stc_poll(std::chrono::steady_clock::time_point now)
   oldest = now;
   stc_poll_count_++;
   return tight;
+}
+
+void Session::key_sent(std::chrono::steady_clock::time_point now)
+{
+  std::lock_guard<std::mutex> lk(mutex_);
+  push_hold_until_ = now + std::chrono::milliseconds(kKeyPushHoldMs);
 }
 
 void Session::wait_for_stream_data()

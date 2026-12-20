@@ -94,7 +94,14 @@ int main(int argc, char **argv)
   conn_ptr = &conn;
   player.set_session(&session);
   session.set_passthrough(opts.passthrough);
-  player.on_key = [&](const std::string &key) { conn.send_line("KEY " + key); };
+  // Keys and unasked STC lines share one order: after a key no line
+  // computed before it may follow it (Session::key_sent).
+  std::mutex send_order;
+  player.on_key = [&](const std::string &key) {
+    std::lock_guard<std::mutex> lk(send_order);
+    session.key_sent();
+    conn.send_line("KEY " + key);
+  };
 
   // Connection supervisor: connect, watch, reconnect.
   std::atomic<bool> stop{false};
@@ -165,13 +172,18 @@ int main(int argc, char **argv)
       push_cv.wait(lk, [&] { return push_wake || stop.load(); });
       push_wake = false;
       while (!stop) {
-        std::string line = session.stc_push_line();
-        if (line.empty())
-          break;
         lk.unlock();
-        if (conn.alive())
-          conn.send_line(line, true);
+        bool sent = false;
+        {
+          std::lock_guard<std::mutex> order(send_order);
+          std::string line = session.stc_push_line();
+          if (!line.empty() && conn.alive())
+            conn.send_line(line, true);
+          sent = !line.empty();
+        }
         lk.lock();
+        if (!sent)
+          break;
         push_cv.wait_for(lk, std::chrono::milliseconds(Session::kStcPushMs),
                          [&] { return stop.load(); });
       }

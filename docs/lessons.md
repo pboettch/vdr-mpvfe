@@ -92,6 +92,34 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   PTS are clean, and the same happened with an older client and with both replay settings
   off; mid-recording, 5:10:00 and 3:35:00 (inside a cut part) were right. Not explained, but
   not caused by the client.
+- **Over a slow link, pushed `STC` lines must stop when a key is sent** (VDR 2.8.4 behind a
+  delaying proxy, 40 ms round trip, 2026-12-20). The progress display asks every ~105 ms, and
+  each request starts 250 ms of pushed lines, so they flow all the time while it is shown. At
+  the still picture at the last mark, lines with that picture's position were still on the
+  way when VDR flushed for Play, and the plugin took one as the answer to its first request
+  after the flush: paused at once, black screen, as before the fix above (on a LAN that
+  window is about 1 ms). Since the client sends the keys itself, it pushes nothing from a
+  key until the next flush arrives, or for 1 s (`Session::key_sent`). Keys and pushed lines
+  go out under one lock, so no line computed before a key follows it. Explicit answers are
+  not affected: VDR's requests after the flush come behind the DISCARD on the same
+  connection.
+- **Play at the last mark is slow to show a picture with per-frame polling**: from Play to
+  the pause at the mark took 2.2 s on the LAN (first picture after 0.7 s, then mpv waits for
+  audio) and 4.8 s over 40 ms (1.6 s to the picture), against 0.15 s at an inner mark. VDR
+  asked 500-1000 times a second, answered at once, yet sent little data meanwhile; the
+  pacing is on the server side.
+- **The progress display runs ahead when more than 1024 frames are buffered**: `cPtsIndex`
+  keeps the last 1024 frames handed to the device. When the data between VDR and the screen
+  holds more (plugin queue 2 MB, socket buffers, the client's 8 MiB, mpv's demuxer cache),
+  `FindFrameNumber` finds nothing at or before the STC, falls back to `FindIndex`, and the
+  progress shows the oldest frame still in the list: ahead of the picture, racing while the
+  buffers fill (10 s in 1.5 s after a mark jump, 2026-12-20). 1024 frames of the SD MPEG-2
+  test recording (2.6 Mbit/s) are only 13 MB; on the LAN about 11.5 MB were in flight. A
+  proxy with 5 MB of its own socket buffer made it race; with 64 KB socket buffers and
+  250 KB queued (40 ms, 20 Mbit/s, also with 300 ms stalls every 3-5 s like retransmissions
+  after packet loss) the display was right. Low bitrates and 50 fps channels (1024 frames =
+  20 s) are the most exposed; a link that buffers megabytes (bufferbloat, large TCP send
+  buffers) can tip it.
 - **The pictures VDR still has buffered then trickle out** (an H.264 HD recording,
   2026-12-13): VDR reads ahead into a 2.5 MB ring buffer (`PLAYERBUFSIZE`), about 18 HD
   I-frames of 160-250 KB. The 48 pictures before the end of the read came within 0.6 s; once
@@ -125,6 +153,11 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   `GetSTC` waits 300 ms (`REMOTE_STC_TIMEOUT`) and then gives VDR -1, as a 32 bit PTS
   0xFFFFFFFF: `FindIndex` then picks the frame closest to that by rollover distance, the
   first or the last one handed out depending on the recording's PTS range.
+- **A slow link against the real server can be simulated without root** by a TCP proxy on
+  the client machine that delays lines in both directions (pipelined, per chunk), limits the
+  rate, and pauses delivery now and then like a retransmission after loss. Keep its own
+  socket buffers small (32 KB) and its queue bounded: the kernel's autotuned buffers (5 MB
+  were seen) add far more buffering than a real link and change what VDR sees.
 - **On connect the server re-sends only part of an open menu** (whatever it redraws next).
   vdr-sxfe gets the same; not a client problem.
 - **True-colour OSDs are partial updates.** VDR skins redraw only the changed lines (e.g. two
@@ -291,7 +324,9 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   mark (`--last-mark`, VDR 2.8, with `EndPts` 4 frames before the mark's I-frame, and key 9
   to jump there), the data lagging the control lines (`--data-lag-ms`) and the first frame
   after Play from a still held back until the next one. `--rtt-ms` makes every control line take effect late, like a
-  slow link: each GETSTC then costs a round trip, lines in flight still follow closely. A mock that started trick play at its send
+  slow link: each GETSTC then costs a round trip, lines in flight still follow closely
+  (lines sent shortly before a flush take effect after it). `--progress-poll-ms 100` asks
+  for the position like VDR's progress display. A mock that started trick play at its send
   position made a correct client fail; a mock that stopped sending at the first frame made a
   fix pass that never triggered on the real VDR.
 - **Stale generated media hides changes**: the integration test regenerates media when

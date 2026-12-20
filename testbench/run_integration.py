@@ -311,7 +311,7 @@ def check_still_skip(client, media, work):
     print("still: ok (3 still pictures shown, replay continued at %.1f s)" % pos[-1])
 
 
-def check_mark_jump_last_mark(client, media, work):
+def check_mark_jump_last_mark(client, media, work, slow=False):
     """VDR 2.8 with "Pause at last mark": key 9 jumps to the last cut mark
     and shows a still picture there. Play sends the mark's frame again,
     then asks for the position on every frame and pauses once the picture
@@ -320,12 +320,22 @@ def check_mark_jump_last_mark(client, media, work):
     frame) VDR paused at once and the screen stayed black (vdr-portal.de
     thread 137622, 2026-12). The mock delivers data 40 ms behind the control
     lines, as the plugin does: the position request after Play comes before
-    the new frame."""
-    mock, port, mock_log = start_mock(media, work, "mark-jump",
-                                      ["--replay", "--last-mark", "14", "--data-lag-ms", "40"])
+    the new frame.
+
+    `slow`: a 40 ms round trip with the progress display shown (position
+    polled every 100 ms). The client sends its position unasked after each
+    request; lines still showing the still picture were in flight when VDR
+    flushed for Play, and the plugin took one as the answer after the flush
+    (real VDR 2.8.4 behind a delaying proxy, 2026-12-20)."""
+    name = "mark-jump-slow" if slow else "mark-jump"
+    extra = ["--rtt-ms", "40", "--progress-poll-ms", "100"] if slow else []
+    mock, port, mock_log = start_mock(media, work, name,
+                                      ["--replay", "--last-mark", "14", "--data-lag-ms", "40"]
+                                      + extra)
+    what = "mark jump" + (" (slow link)" if slow else "")
     try:
         global CLIENT_LOG
-        CLIENT_LOG = os.path.join(work, "mark-jump-client.log")
+        CLIENT_LOG = os.path.join(work, name + "-client.log")
         with open(CLIENT_LOG, "w") as log:
             rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
                                   "-vv", "--no-reconnect", "--exit-after", "15",
@@ -336,27 +346,27 @@ def check_mark_jump_last_mark(client, media, work):
         mock.terminate()
         mock.wait()
     if rc != 0:
-        fail("mark jump: client exit code %d" % rc)
+        fail(what + ": client exit code %d" % rc)
     events = [json.loads(l) for l in open(mock_log)]
     jump = [e for e in events if e["ev"] == "mark_jump"]
     if not jump:
-        fail("mark jump: key 9 did not jump to the mark")
+        fail(what + ": key 9 did not jump to the mark")
     mark = jump[0]["to_pts"]
     shown = [e for e in events if e["ev"] == "still_shown"]
     if not shown or shown[0]["stc"] is None or abs(shown[0]["stc"] - mark) > 3600:
-        fail("mark jump: still picture at the mark not shown: %s" % shown)
+        fail(what + ": still picture at the mark not shown: %s" % shown)
     if not any(e["ev"] == "play" for e in events):
-        fail("mark jump: Play not handled")
+        fail(what + ": Play not handled")
     pause = [e for e in events if e["ev"] == "last_mark_pause"]
     if not pause:
-        fail("mark jump: replay did not pause at the last mark after Play")
+        fail(what + ": replay did not pause at the last mark after Play")
     lines = open(CLIENT_LOG, errors="replace").read().splitlines()
     after = lines[[i for i, l in enumerate(lines) if "key PLAY" in l][-1]:]
     pos = [float(m.group(1)) for l in after for m in [re.search(r"status: pos ([-0-9.]+)", l)] if m]
     if not pos or abs(pos[-1] - mark / 90000.0) > 1:
-        fail("mark jump: after Play, paused at the last mark, the picture at the mark "
+        fail(what + ": after Play, paused at the last mark, the picture at the mark "
              "(%.2f s) is not shown: positions %s" % (mark / 90000.0, pos))
-    print("mark jump: ok (still at the last mark, Play paused there with the picture "
+    print(what + ": ok (still at the last mark, Play paused there with the picture "
           "shown, %d polls)" % pause[0]["polls"])
 
 
@@ -542,6 +552,7 @@ def main():
     check_passthrough_trick(client, media, work)
     check_still_skip(client, media, work)
     check_mark_jump_last_mark(client, media, work)
+    check_mark_jump_last_mark(client, media, work, slow=True)
     check_cursor_hidden(client, media, work)
     check_escape(client, media, work, hotkeys=True)
     check_escape(client, media, work, hotkeys=False)

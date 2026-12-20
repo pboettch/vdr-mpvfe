@@ -161,7 +161,10 @@ future, sends `GETSTC` and waits (300 ms) for the next `STC` line from any
 frontend. An `STC` line sent unasked is accepted silently. While the
 server polls, vdr-mpvfe sends `STC` every 3 ms for 250 ms after each
 `GETSTC`, so a request is answered within a few milliseconds instead of a
-network round trip.
+network round trip. A pushed line sent shortly before the server flushes
+arrives after the flush and answers the next request with the old
+picture, so nothing is pushed from a key sent by the client until the
+next flush arrives (at most 1 s).
 
 `TRICKSPEED n` (n > 1) without `Backwards` is slow motion of the complete
 stream, `TRICKSPEED -n` without `Backwards` fast play of the complete

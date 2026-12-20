@@ -65,6 +65,14 @@ it has buffered very slowly once it reaches the start, so replay continues
 after about 4.5 s from the earliest picture it has sent, which can be ~20 s
 into the recording, not from the very beginning.
 
+VDR's replay progress display runs ahead of the picture when more than
+1024 frames sit between VDR and the screen (VDR forgets older ones): 13 MB
+of an SD MPEG-2 recording. On a LAN about 11.5 MB are in flight; a link
+that buffers a few MB more (seen with a test proxy) makes it race after
+every jump. VDR 2.8 with "Pause at last mark": Play from the last cut mark
+takes about 2 s on a LAN (5 s over 40 ms round trip) until the picture
+there is shown, as VDR sends little while it polls on every frame.
+
 Passthrough: list only codecs the audio output takes. When it refuses one
 (an E-AC-3 track on an output that only takes AC-3), mpv switches to
 decoding but playback then stops. PulseAudio shows what an output takes:
@@ -230,8 +238,9 @@ ctest --test-dir build --output-on-failure
   and keeps that output open through fast forward/rewind, that jumps in
   a paused replay (keys 1/3) show VDR's still picture and Play continues
   from there, that Play after a jump to the last cut mark (key 9, VDR 2.8
-  polling, data 40 ms behind the control lines) shows a picture before
-  VDR pauses at the mark, and, on Xvfb, that the mouse pointer hides over the
+  polling, data 40 ms behind the control lines, also over a 40 ms round
+  trip with the progress display shown) shows a picture before VDR
+  pauses at the mark, and, on Xvfb, that the mouse pointer hides over the
   fullscreen window. The HD test channel uses open GOPs (non-IDR
   keyframes) like broadcasts. Needs Python 3, Pillow and ffmpeg; Xvfb
   for the pointer check (skipped without it).

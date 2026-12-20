@@ -555,6 +555,41 @@ TEST(session_pushes_stc_while_server_polls)
   CHECK_EQ(f.s.stats().stc_pushes, uint64_t(2));
 }
 
+TEST(session_no_pushes_after_a_key_until_the_flush)
+{
+  // A key can make the server flush. Over a slow link a pushed line sent
+  // after the key arrives after the flush and answers the next request
+  // with the old picture: nothing is pushed from the key to the flush.
+  Fixture f;
+  f.frame(0, psi_header());
+  f.frame(376, video_pes(3242855324));
+  f.player.stc_value = 3242855324;  // the still picture at the mark
+  f.s.handle_line("GETSTC");        // progress display: pushes start
+  auto now = std::chrono::steady_clock::now();
+  CHECK_EQ(f.s.stc_push_line(now), std::string("STC 3242855324"));
+  f.s.key_sent(now);  // Play
+  CHECK(f.s.stc_push_line(now).empty());
+  CHECK(f.s.stc_push_line(now + std::chrono::milliseconds(100)).empty());
+  // a request is still answered
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.back(), std::string("STC 3242855324"));
+  CHECK(f.s.stc_push_line().empty());
+  // the flush arrives: pushes resume once the new stream is known
+  f.s.handle_line("DISCARD 564 0");
+  f.player.stc_value = -1;
+  f.s.handle_line("GETSTC");
+  CHECK(f.s.stc_push_line().empty());  // no new data yet
+  f.frame(564, video_pes(3242855324));
+  CHECK_EQ(f.s.stc_push_line(), std::string("STC 3242675324"));
+  // a key that flushes nothing: pushes resume after the hold
+  now = std::chrono::steady_clock::now();
+  f.s.key_sent(now - std::chrono::milliseconds(Session::kKeyPushHoldMs - 100));
+  f.s.handle_line("GETSTC");
+  CHECK(f.s.stc_push_line(now + std::chrono::milliseconds(50)).empty());
+  CHECK_EQ(f.s.stc_push_line(now + std::chrono::milliseconds(150)),
+           std::string("STC 3242675324"));
+}
+
 TEST(session_pushed_stc_reports_newest_trick_picture_in_tight_loop)
 {
   Fixture f;

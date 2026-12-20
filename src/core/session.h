@@ -122,6 +122,15 @@ public:
                                 std::chrono::steady_clock::now());
   static constexpr int kStcPushMs       = 3;
   static constexpr int kStcPushWindowMs = 250;
+  // A key can make the server flush (Play, jumps, trick play). Lines pushed
+  // after the key was sent may reach it after the flush, and the plugin
+  // takes the first one as the answer to its next request: a position of
+  // the old picture (VDR 2.8: the still at the last cut mark) then pauses
+  // replay before anything new is shown. Call before sending a key: no
+  // pushes until the next flush arrives, or kKeyPushHoldMs have passed.
+  void key_sent(std::chrono::steady_clock::time_point now =
+                    std::chrono::steady_clock::now());
+  static constexpr int kKeyPushHoldMs = 1000;
   // A GETSTC right after a flush can come before the new data: the plugin
   // writes data from its own queue, 30-40 ms behind the control lines on a
   // LAN. Before answering the first one of a stream, wait this long at most
@@ -188,6 +197,7 @@ private:
   uint64_t   tight_logged_gen_ = UINT64_MAX;
   bool       tight_ = false;  // last GETSTC came in a tight loop
   std::chrono::steady_clock::time_point push_until_{};
+  std::chrono::steady_clock::time_point push_hold_until_{};  // key_sent()
   int      audio_pid_     = -1;
   Stats    stats_;
 
