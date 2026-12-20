@@ -214,6 +214,8 @@ The wire protocol is documented in [docs/protocol.md](docs/protocol.md).
 What the server, the plugin and mpv really do (and how it was found) is in
 [docs/lessons.md](docs/lessons.md); read it before changing the stream,
 trick play or OSD code. `tools/` has debugging helpers for that.
+[docs/server-plugin.md](docs/server-plugin.md) sketches a server plugin
+that would fix the server-side limits the client works around.
 
 ## Testing
 
