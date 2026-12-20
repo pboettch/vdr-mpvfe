@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mpv_player.h"
+#include "ts_psi.h"
 
 #include <mpv/client.h>
 #include <mpv/stream_cb.h>
@@ -15,6 +16,12 @@
 namespace vdrfe {
 
 namespace {
+
+// Replay: playing time queued in front of mpv's demuxer (90 kHz). VDR finds
+// the position we report in a list of the last 1024 frames it sent, 20 s at
+// 50 fps. What the server, the sockets and mpv hold has to fit in there, too:
+// about 12 s of a 2.8 Mbit/s recording (docs/lessons.md).
+constexpr int64_t kReplayBuffer = 3 * 90000;
 
 struct StreamCookie {
   MpvPlayer *player;
@@ -376,7 +383,7 @@ bool MpvPlayer::write(uint64_t gen, const uint8_t *data, size_t len)
     if (dump_file_ && gen == dump_gen_)
       std::fwrite(data, 1, len, dump_file_);
   }
-  return buffer_.write(gen, data, len);
+  return buffer_.write(gen, data, len, first_pts(data, len, !pes_));
 }
 
 void MpvPlayer::set_flag(const char *name, bool v)
@@ -436,6 +443,8 @@ void MpvPlayer::set_live(bool live)
   std::lock_guard<std::mutex> lk(state_mutex_);
   live_ = live;
   sync_speed_ = 1.0;
+  // live TV comes in real time, and blocking makes the server drop data
+  buffer_.set_max_duration(live ? 0 : kReplayBuffer);
 }
 
 void MpvPlayer::set_volume(int percent)
@@ -554,9 +563,10 @@ void MpvPlayer::log_status()
   mpv_get_property(mpv_, "demuxer-cache-duration", MPV_FORMAT_DOUBLE, &cache);
   mpv_get_property(mpv_, "frame-drop-count", MPV_FORMAT_INT64, &drops);
   char b[200];
-  std::snprintf(b, sizeof b, "status: pos %.2f speed %.3f%s cache %.2fs buffer %zu KiB drops %lld",
+  std::snprintf(b, sizeof b,
+                "status: pos %.2f speed %.3f%s cache %.2fs buffer %zu KiB %.2fs drops %lld",
                 pos, speed, paused ? " paused" : "", cache, buffer_.size() / 1024,
-                static_cast<long long>(drops));
+                buffer_.duration() / 90000.0, static_cast<long long>(drops));
   log(2, b);
 }
 

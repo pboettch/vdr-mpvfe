@@ -58,7 +58,10 @@ resumed up to ~25 s away from the picture shown, or where trick play
 started; with vdr-mpvfe as the only frontend it resumes within a second.
 
 Skipping back with 1 (or Green) during replay was reported to jump forward
-at times on a real VDR (2.6.9, an H.264 recording); not reproduced yet.
+at times on a real VDR (2.6.9, an H.264 recording); not reproduced yet. One
+cause that fits is fixed: with too much data buffered, jumps started ahead of
+the picture (seen on VDR 2.8.4, 16 s at 720p50). Below about 2 Mbit/s at
+50 fps this can still happen.
 
 Fast rewind into the start of an HD recording: VDR sends the last pictures
 it has buffered very slowly once it reaches the start, so replay continues
@@ -66,12 +69,13 @@ after about 4.5 s from the earliest picture it has sent, which can be ~20 s
 into the recording, not from the very beginning.
 
 VDR's replay progress display runs ahead of the picture when more than
-1024 frames sit between VDR and the screen (VDR forgets older ones): 13 MB
-of an SD MPEG-2 recording. On a LAN about 11.5 MB are in flight; a link
-that buffers a few MB more (seen with a test proxy) makes it race after
-every jump. VDR 2.8 with "Pause at last mark": Play from the last cut mark
-takes about 2 s on a LAN (5 s over 40 ms round trip) until the picture
-there is shown, as VDR sends little while it polls on every frame.
+1024 frames sit between VDR and the screen (VDR forgets older ones): 13
+MB of an SD MPEG-2 recording. The client holds only 3 s of a replay, the
+server and the sockets held about 4 MB more when measured; a link that
+buffers many MB more makes it race after every jump. VDR 2.8 with "Pause
+at last mark": Play from the last cut mark takes about 2 s on a LAN (5 s
+over 40 ms round trip) until the picture there is shown, as VDR sends
+little while it polls on every frame.
 
 Passthrough: list only codecs the audio output takes. When it refuses one
 (an E-AC-3 track on an output that only takes AC-3), mpv switches to

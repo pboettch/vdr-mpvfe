@@ -311,6 +311,44 @@ def check_still_skip(client, media, work):
     print("still: ok (3 still pictures shown, replay continued at %.1f s)" % pos[-1])
 
 
+def check_replay_buffer(client, media, work):
+    """Replay is paced by the client's buffers only, and VDR finds the
+    position the client reports in a list of the last 1024 frames it handed
+    out (cPtsIndex). With more than that between VDR and the screen, every
+    jump starts at the oldest frame in the list instead of the picture shown:
+    on a real VDR 2.8.4 with a 720p50 recording at 3 Mbit/s Yellow (+60 s)
+    jumped 76 s and rewind began 12 s ahead (2026-12-20). The test channel is
+    too short for 1024 frames, so the list (512 frames, 10 s) and the
+    server's own buffering are about half of the real ones."""
+    mock, port, mock_log = start_mock(media, work, "replay-buffer",
+                                      ["--replay", "--skip", "2", "--read-ahead", "18",
+                                       "--pts-index", "512"])
+    try:
+        global CLIENT_LOG
+        CLIENT_LOG = os.path.join(work, "replay-buffer-client.log")
+        with open(CLIENT_LOG, "w") as log:
+            rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
+                                  "-vv", "--no-reconnect", "--exit-after", "10",
+                                  "--script-keys", "sleep:1000,F3,sleep:4000,F2,sleep:2000"]
+                                 + os.environ.get("VDRFE_ARGS", "").split(),
+                                 stdout=log, stderr=subprocess.STDOUT, timeout=60)
+    finally:
+        mock.terminate()
+        mock.wait()
+    if rc != 0:
+        fail("replay buffer: client exit code %d" % rc)
+    skips = [e for e in (json.loads(l) for l in open(mock_log)) if e["ev"] == "skip"]
+    if [e["key"] for e in skips] != ["Yellow", "Green"]:
+        fail("replay buffer: jumps not handled: %s" % skips)
+    e = skips[1]
+    if e["stc"] is None or e["stc"] < skips[0]["to_pts"] + 2 * 90000:
+        fail("replay buffer: no replay after the first jump (position %s)" % e["stc"])
+    off = (e["from_pts"] - e["stc"]) / 90000.0
+    if abs(off) > 1.1:  # keyframes are 1 s apart
+        fail("replay buffer: VDR started the jump %.1f s away from the picture shown" % off)
+    print("replay buffer: ok (jump started %.2f s from the picture shown)" % off)
+
+
 def check_mark_jump_last_mark(client, media, work, slow=False):
     """VDR 2.8 with "Pause at last mark": key 9 jumps to the last cut mark
     and shows a still picture there. Play sends the mark's frame again,
@@ -551,6 +589,7 @@ def main():
     check_passthrough(client, media, work)
     check_passthrough_trick(client, media, work)
     check_still_skip(client, media, work)
+    check_replay_buffer(client, media, work)
     check_mark_jump_last_mark(client, media, work)
     check_mark_jump_last_mark(client, media, work, slow=True)
     check_cursor_hidden(client, media, work)
