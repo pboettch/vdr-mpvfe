@@ -45,6 +45,19 @@ jobs:
           mkdir -p dist/libs
           cp build/vdr-mpvfe README.md LICENSE dist/
           dylibbundler -od -b -x dist/vdr-mpvfe -d dist/libs -p @executable_path/libs/
+          # dylibbundler rewrites every LC_RPATH to the libs folder: libmpv's two
+          # Swift rpaths become the same one twice, which dyld refuses. Keep one
+          # and put /usr/lib/swift (the system's Swift runtime) back.
+          for f in dist/vdr-mpvfe dist/libs/*.dylib; do
+            count() { otool -l "$f" | grep -c 'path @executable_path/libs/ (offset' || true; }
+            [ "$(count)" -gt 1 ] || continue
+            while [ "$(count)" -gt 0 ]; do
+              install_name_tool -delete_rpath @executable_path/libs/ "$f"
+            done
+            install_name_tool -add_rpath @executable_path/libs/ -add_rpath /usr/lib/swift "$f"
+            codesign --force -s - "$f"
+            echo "fixed rpaths: $f"
+          done
           # loads the bundled libraries: fails if bundling or signing broke them
           dist/vdr-mpvfe --version
       - uses: actions/upload-artifact@v4

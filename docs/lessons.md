@@ -241,6 +241,11 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   `/usr/local`.
 - **MSG_NOSIGNAL and SIGPIPE on macOS**: older SDKs lack `MSG_NOSIGNAL`; `SO_NOSIGPIPE` on
   the socket is the macOS way to keep a write to a closed connection from raising SIGPIPE.
+- **dylibbundler leaves libmpv with a duplicate LC_RPATH**: it rewrites every rpath to the
+  `-p` folder, and Homebrew's libmpv has two (Swift runtime paths), so the bundle gets
+  `@executable_path/libs/` twice and dyld refuses to load it ("duplicate LC_RPATH"). The
+  CI package step keeps one, adds `/usr/lib/swift` back and re-signs; running the packaged
+  binary (`--version`) in CI is what catches a bundle that does not load.
 
 ## Testing
 
