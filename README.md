@@ -278,9 +278,10 @@ ctest --test-dir build --output-on-failure
   from there, that Play after a jump to the last cut mark (key 9, VDR 2.8
   polling, data 40 ms behind the control lines, also over a 40 ms round
   trip with the progress display shown) shows a picture before VDR
-  pauses at the mark, and, on Xvfb, that the mouse pointer hides over the
-  fullscreen window. The HD test channel uses open GOPs (non-IDR
-  keyframes) like broadcasts. Needs Python 3, Pillow and ffmpeg; Xvfb
+  pauses at the mark, the same with the mpvfe plugin's CLOCK extension
+  (no position requests, resume at the reported picture), and, on Xvfb,
+  that the mouse pointer hides over the fullscreen window. The HD test
+  channel uses open GOPs (non-IDR keyframes) like broadcasts. Needs Python 3, Pillow and ffmpeg; Xvfb
   for the pointer check (skipped without it).
 
 The mock server is also handy for development without a VDR:

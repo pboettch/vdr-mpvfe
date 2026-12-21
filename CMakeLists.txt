@@ -134,6 +134,6 @@ if(VDRFE_BUILD_TESTS)
     add_test(NAME integration
       COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/testbench/run_integration.py
               $<TARGET_FILE:vdr-mpvfe> ${CMAKE_BINARY_DIR}/testmedia)
-    set_tests_properties(integration PROPERTIES TIMEOUT 180)
+    set_tests_properties(integration PROPERTIES TIMEOUT 300)
   endif()
 endif()

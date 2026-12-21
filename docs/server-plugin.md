@@ -215,8 +215,10 @@ points).
 * Done: negotiates `EXT` and sends `CLOCK` reports (`Session::clock_line`);
   the server then no longer sends `GETSTC`, so the answers, pushes and
   margins of the old plugin stay as they are and are simply not used.
-* To do: the mock (`testbench/mockvdr.py`) learns the extensions, so the
-  client side is tested both ways without a container.
+* Done: the mock (`testbench/mockvdr.py --ext`) offers CLOCK and answers
+  position requests from the reports like the plugin, so `ctest` covers
+  the client side both ways: trick play resumes at the reported picture,
+  and the last mark checks pass over a slow link without any `GETSTC`.
 
 ## Testing
 

@@ -94,4 +94,5 @@ Before calling work done: unit tests, integration test and the sanitizer build a
   (`cPtsIndex`, `Empty`, `Action`), xineliboutput `frontend_svr.c`, `device.c`. VDR 2.8
   changed `dvbplayer.c` (per-frame GETSTC before the last mark); sources.debian.org has it.
 - Mock options for server behaviour: `--rtt-ms 40` (slow link), `--last-mark S` (VDR 2.8
-  "Pause at last mark" polling).
+  "Pause at last mark" polling), `--ext` (the mpvfe plugin: CLOCK reports instead of
+  GETSTC, positions answered as `plugin/clock.cpp` does).

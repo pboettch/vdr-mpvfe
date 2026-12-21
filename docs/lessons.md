@@ -380,6 +380,20 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   for the position like VDR's progress display. A mock that started trick play at its send
   position made a correct client fail; a mock that stopped sending at the first frame made a
   fix pass that never triggered on the real VDR.
+- **A progress poll in flight at a key still leaks an old position** (xineliboutput, slow
+  link, open, 2026-12-21): the progress display's GETSTC is answered by an unasked push,
+  the client's own answer to it leaves after the key and reaches VDR after the flush, where
+  VDR 2.8's last mark polling takes it and pauses at the old picture. About 1 run in 4 of
+  `mark jump (slow link)`. Suppressing answers during the key hold is no fix: VDR asks after
+  the key to pick where to continue (Empty, trick play) and needs that answer. CLOCK has no
+  such race. VDR runs key handling and the progress display in its main thread, one after
+  the other; the mock does the same (`MockVdr.main`).
+- **The mock speaks both servers**: `--ext` makes it the mpvfe plugin for the position
+  (CLOCK reports, answers from them, no GETSTC). The checks were seen to fail with
+  `--no-server-ext` and with a client that kept generation 0 after a flush (no current
+  report in trick play; Play at the last mark never paused). The container bench is the
+  reference for both plugins; the mock covers what a container cannot (live TV, slow links,
+  timing on demand).
 - **Stale generated media hides changes**: the integration test regenerates media when
   `gen_media.sh` changes.
 - **Only one frontend may be connected for position/resume measurements** (see GETSTC above).
