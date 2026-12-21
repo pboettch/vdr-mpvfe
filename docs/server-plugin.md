@@ -31,6 +31,17 @@ the last mark, and the `EndPts` check right after `Empty()` with a position
 from before the flush). Worth reporting as 2.8 regressions for devices
 whose position costs time, but this design must not depend on them.
 
+Measured with milestone 1: mpvfe needs neither VDR change. `GetSTC` is
+answered from the client's reports without a round trip, so replay up to
+the last mark over a 40 ms link runs at 97 % speed without a single
+`GETSTC`, and reports from before a flush are dropped by their generation.
+With xineliboutput the client has to push its position unasked while VDR
+polls; with those pushes, a progress display request still in flight at a
+key gets two answers, and the second one, carrying the old position, can
+answer VDR's first request after the flush. VDR then pauses at the last
+mark with nothing on screen (`mark jump (slow link)`, about one run in four
+in the mock; lessons.md). Neither the pushes nor that race exist with mpvfe.
+
 ## Model
 
 The plugin is a VDR **output device** (`cDevice`, primary device): VDR's
