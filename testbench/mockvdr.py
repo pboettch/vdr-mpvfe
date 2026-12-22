@@ -24,7 +24,9 @@ Every received message is logged as a JSON line (--log) for automated tests.
 --ext behaves like the mpvfe server plugin (plugin/, docs/server-plugin.md)
 instead of xineliboutput: the greeting offers EXT, a client asking for
 CLOCK reports its picture, and position requests are answered from those
-reports, without GETSTC (PACE is not offered).
+reports, without GETSTC (PACE is not offered), and a client that connects
+while an OSD is open gets all of it (without --ext: none of it, as
+xineliboutput sends only what a true color OSD redraws next).
 """
 
 import argparse
@@ -333,6 +335,8 @@ class MockVdr:
                 f.write(str(port))
         threading.Thread(target=self.streamer, daemon=True).start()
         threading.Thread(target=self.osd_timer, daemon=True).start()
+        if self.args.drop_after:
+            threading.Thread(target=self.drop_clients, daemon=True).start()
         if self.args.progress_poll_ms:
             threading.Thread(target=self.progress_poller, daemon=True).start()
         while not self.stop:
@@ -427,7 +431,11 @@ class MockVdr:
             if c.ext_clock:
                 c.send("CLOCKGEN %d" % self.gen)
             c.config_ok = True
-            self.refresh_osd(c)
+            # A client that connects while an OSD is open: xineliboutput
+            # re-sends only the dirty pixmaps of a true color OSD (usually
+            # none: Close with the refresh flag and Size, no picture), the
+            # mpvfe plugin all of it.
+            self.refresh_osd(c, picture=self.args.ext)
         elif line == "EXT" or line.startswith("EXT "):
             on = []
             if self.args.ext and "CLOCK" in line.split()[1:]:
@@ -981,6 +989,19 @@ class MockVdr:
             pid = ch.audio_pids[self.audio_idx % len(ch.audio_pids)] if ch.audio_pids else None
         self.event("audio", pid=pid)
 
+    def drop_clients(self):
+        """--drop-after: close every connection once, like a lost link."""
+        time.sleep(self.args.drop_after)
+        with self.lock:
+            clients = list(self.clients.values())
+        self.event("drop", clients=[c.id for c in clients])
+        for c in clients:
+            for s in (c.ctrl, c.data):
+                try:
+                    s and s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
     # ---------------------------------------------------------- OSD
     def osd_timer(self):
         shown = False
@@ -1036,7 +1057,7 @@ class MockVdr:
             wins.append((2, 84, 560, img))
         return wins
 
-    def refresh_osd(self, only=None):
+    def refresh_osd(self, only=None, picture=True):
         wins = self.render_windows()
         with self.lock:
             targets = [only] if only else [c for c in self.clients.values() if c.config_ok]
@@ -1045,7 +1066,9 @@ class MockVdr:
             for wnd in (1, 2):
                 if wnd not in [w[0] for w in wins]:
                     msgs.append(b"OSDCMD\r\n" + osd_header(OSD_Close, wnd=wnd))
-            for wnd, x, y, img in wins:
+                elif not picture:
+                    msgs.append(b"OSDCMD\r\n" + osd_header(OSD_Close, wnd=wnd, flags=0x02))
+            for wnd, x, y, img in (wins if picture else []):
                 px = [(a << 24) | (r << 16) | (g << 8) | b for (r, g, b, a) in img.getdata()]
                 data, num = encode_argb_rle(px, img.width, img.height)
                 msgs.append(b"OSDCMD\r\n" + osd_header(
@@ -1053,7 +1076,7 @@ class MockVdr:
                     datalen=len(data), num_rle=num, has_data=True, flags=0x10) + data)
             msgs.append(b"OSDCMD\r\n" + osd_header(OSD_Commit))
             c.send_raw(b"".join(msgs))
-        self.event("osd", windows=[w[0] for w in wins])
+        self.event("osd", windows=[w[0] for w in wins] if picture else [])
 
 
 def main():
@@ -1080,6 +1103,8 @@ def main():
     ap.add_argument("--read-ahead", type=float, default=0.0,
                     help="seconds of stream sent at once after a jump, as VDR does in "
                          "replay (it hands frames out as fast as the client takes them)")
+    ap.add_argument("--drop-after", type=float, default=0.0,
+                    help="close every client connection once after S seconds")
     ap.add_argument("--ext", action="store_true",
                     help="offer the mpvfe plugin's CLOCK extension and answer position "
                          "requests from the client's reports instead of GETSTC")

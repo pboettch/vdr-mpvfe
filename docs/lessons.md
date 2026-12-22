@@ -163,8 +163,15 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   rate, and pauses delivery now and then like a retransmission after loss. Keep its own
   socket buffers small (32 KB) and its queue bounded: the kernel's autotuned buffers (5 MB
   were seen) add far more buffering than a real link and change what VDR sees.
-- **On connect the server re-sends only part of an open menu** (whatever it redraws next).
-  vdr-sxfe gets the same; not a client problem.
+- **On connect xineliboutput re-sends only part of an open menu** (whatever VDR redraws
+  next). vdr-sxfe gets the same; not a client problem. Cause: `RefreshOsd()` on a new
+  client calls `cXinelibOsd::Refresh()`, which sends Close (refresh flag) and Size, then
+  `Flush()`; for a true-color OSD that renders only the dirty pixmaps
+  (`cOsd::RenderPixmaps()`), usually none. Palette OSDs are re-sent whole. The mpvfe
+  plugin keeps a copy of each true-color OSD and re-sends the changed area since it opened
+  (bench check `osd_reconnect`: the client joining shows the same picture as the one that
+  saw the menu open; xineliboutput: 26 % of the OSD differ). The mock does the same with
+  `--ext` and sends no picture without it.
 - **True-colour OSDs are partial updates.** VDR skins redraw only the changed lines (e.g. two
   menu lines when the cursor moves). ARGB commands paint into a per-window canvas of the OSD
   size, as xine's `osd_manager.c` does; Close (without REFRESH flag) drops the canvas, Size

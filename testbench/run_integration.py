@@ -36,6 +36,7 @@ Usage: run_integration.py <vdr-mpvfe binary> [media dir]
 """
 
 import ctypes.util
+import glob
 import hashlib
 import json
 import os
@@ -445,6 +446,50 @@ def check_mark_jump_last_mark(client, media, work, slow=False, ext=False):
           "shown, %d polls)" % pause[0]["polls"])
 
 
+def check_osd_reconnect(client, media, work, ext=True):
+    """The connection drops while the menu is open; the client reconnects
+    by itself and shows the whole menu again, as the server (the mpvfe
+    plugin, --ext) re-sends it. Without --ext (xineliboutput) the server
+    sends no picture and the menu stays empty: run with ext=False to see
+    the check fail."""
+    name = "osd-reconnect" + ("-ext" if ext else "")
+    osd_dir = os.path.join(work, name + "-osd")
+    os.makedirs(osd_dir)
+    mock, port, mock_log = start_mock(media, work, name,
+                                      ["--drop-after", "4"] + (["--ext"] if ext else []))
+    try:
+        with open(os.path.join(work, name + "-client.log"), "w") as log:
+            rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
+                                  "-vv", "--exit-after", "10", "--osd-dump", osd_dir,
+                                  "--script-keys", "sleep:1500,m"]
+                                 + os.environ.get("VDRFE_ARGS", "").split(),
+                                 stdout=log, stderr=subprocess.STDOUT, timeout=40)
+    finally:
+        mock.terminate()
+        mock.wait()
+    events = [json.loads(l) for l in open(mock_log)]
+    if rc != 0:
+        fail("%s: client exit code %d" % (name, rc))
+    t_drop = [e["t"] for e in events if e["ev"] == "drop"]
+    configs = [e["t"] for e in events if e["ev"] == "recv" and e["line"] == "CONFIG"]
+    if not t_drop or len(configs) < 2 or configs[-1] < t_drop[0]:
+        fail("%s: the client did not reconnect after the drop" % name)
+    dumps = sorted(glob.glob(os.path.join(osd_dir, "*.ppm")))
+    if not dumps:
+        fail("%s: no OSD shown" % name)
+    before = [d for d in dumps if os.path.getmtime(d) < t_drop[0]]
+    if not before:
+        fail("%s: no menu before the drop" % name)
+    # the client writes only non-empty OSDs: one after the new CONFIG
+    after = [d for d in dumps if os.path.getmtime(d) > configs[-1]]
+    if not after:
+        fail("%s: after reconnecting the client shows no OSD" % name)
+    with open(before[-1], "rb") as a, open(after[-1], "rb") as b:
+        if a.read() != b.read():
+            fail("%s: after reconnecting the client shows another OSD than before" % name)
+    print("%s: the menu is back after reconnecting" % name)
+
+
 def check_cursor_hidden(client, media, work):
     """Fullscreen on an X server (Xvfb): the mouse pointer disappears after
     cursor-autohide (1 s) like in mpv. Skipped without Xvfb."""
@@ -632,6 +677,7 @@ def main():
     check_last_mark_slow_link(client, media, work, ext=True)
     check_mark_jump_last_mark(client, media, work, slow=True, ext=True)
     check_cursor_hidden(client, media, work)
+    check_osd_reconnect(client, media, work)
     check_escape(client, media, work, hotkeys=True)
     check_escape(client, media, work, hotkeys=False)
 

@@ -57,6 +57,11 @@ on the VDR machine itself always wins). With `vdr-sxfe` there, replay
 resumed up to ~25 s away from the picture shown, or where trick play
 started; with vdr-mpvfe as the only frontend it resumes within a second.
 
+A frontend that connects (or reconnects) while a true-color OSD is open
+shows only what VDR redraws next, not the whole menu: xineliboutput does
+not re-send it, vdr-sxfe has the same problem. With the mpvfe server plugin
+the whole menu appears.
+
 Skipping back with 1 (or Green) during replay was reported to jump forward
 at times on a real VDR (2.6.9, an H.264 recording); not reproduced yet.
 
@@ -209,7 +214,8 @@ picture shown. Live TV (channel switches, a client joining a running
 channel) shows the first picture within 0.2-1.4 s. xine frontends
 (vdr-sxfe, checked with vdr-fbfe) work alone and next to vdr-mpvfe: they
 get the timing master role as with xineliboutput, and a true color OSD
-reduced to 256 colors if their video driver has no ARGB overlays. Not
+reduced to 256 colors if their video driver has no ARGB overlays. A
+client that connects while a menu is open gets all of it. Not
 checked yet: cutting marks, still pictures, PES recordings. Design and
 plan: [docs/server-plugin.md](docs/server-plugin.md).
 
@@ -274,7 +280,8 @@ ctest --test-dir build --output-on-failure
   `testbench/mockvdr.py`, a mock xineliboutput server that streams
   generated HD/SD test channels, draws an OSD menu and reacts to keys. It
   checks handshake, keys, video after channel switches, audio track
-  following, the OSD pixels, and fast forward/rewind: pictures are shown,
+  following, the OSD pixels, the menu after a reconnect, and fast
+  forward/rewind: pictures are shown,
   the position reported to the server follows them and replay resumes
   there, also when rewinding into the start of the recording while the
   last pictures trickle in, and replay up to the last cut mark over a

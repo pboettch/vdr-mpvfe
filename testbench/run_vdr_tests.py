@@ -54,6 +54,8 @@ KNOWN_BY_PLUGIN = {"xineliboutput": {
                        "drops them on the channel switch: the client waits for the next "
                        "ones (docs/lessons.md)",
     "mixed_live@2.8": "as live_switch@2.8",
+    "osd_reconnect": "a true color OSD is re-sent only where VDR marked it dirty, usually "
+                     "nowhere: the client connecting later misses the menu (docs/lessons.md)",
 }, "mpvfe": {}}
 KNOWN = KNOWN_BY_PLUGIN[PLUGIN]
 VDR_VERSION = ""  # "2.6", "2.8"
@@ -447,6 +449,56 @@ def check_resume(client, work, rec, check, key, start, fbfe=False):
        % (resumed - shown, ", vdr-fbfe connected too" if fbfe else ""))
 
 
+def last_osd(osd):
+    """The last OSD a client composed (--osd-dump), as RGB, or None."""
+    files = sorted(glob.glob(os.path.join(osd, "*.ppm")), key=os.path.getmtime)
+    return Image.open(files[-1]).convert("RGB") if files else None
+
+
+def osd_difference(a, b):
+    """Fraction of the pixels that differ between two OSD pictures."""
+    if a.size != b.size:
+        return 1.0
+    pa, pb = a.tobytes(), b.tobytes()
+    n = a.size[0] * a.size[1]
+    return sum(pa[i:i + 3] != pb[i:i + 3] for i in range(0, 3 * n, 3)) / n
+
+
+def check_osd_reconnect(client, work):
+    """A client that connects while VDR's main menu is open shows all of
+    it, not only what VDR redraws next: the first client sees the menu
+    open and leaves, then a second one connects (a client reconnecting
+    after a lost connection, or started anew) and must show the same
+    picture. xineliboutput re-sends only the dirty pixmaps of a true color
+    OSD (cXinelibOsd::Refresh), usually nothing; the mpvfe plugin keeps
+    the picture."""
+    check = "osd_reconnect"
+    p, log, osd = run_client(client, work, check, "sleep:1000", 6)
+    time.sleep(2)
+    svdrp.command(["HITK Menu"])
+    p.wait()
+    first = last_osd(osd)
+    time.sleep(1)
+    p2, log2, osd2 = run_client(client, work, check + "-2", "sleep:1000", 5)
+    p2.wait()
+    second = last_osd(osd2)
+    svdrp.command(["HITK Back"])
+    if first is None:
+        return fail(check, "the first client showed no menu")
+    lit = sum(c != (0, 0, 0) for c in first.getdata()) / (first.size[0] * first.size[1])
+    if lit < 0.05:
+        return fail(check, "the first client showed no menu (%.0f %% of the OSD lit)"
+                    % (100 * lit))
+    if second is None:
+        return fail(check, "the client connecting later showed no OSD")
+    diff = osd_difference(first, second)
+    if diff > 0.01:
+        return fail(check, "the client connecting later shows %.0f %% of the OSD "
+                    "differently (the menu covers %.0f %%)" % (100 * diff, 100 * lit))
+    ok(check, "the client connecting later shows the whole menu (%.1f %% differ)"
+       % (100 * diff))
+
+
 CHECKS = {
     "progress_sd": lambda c, w: check_replay_progress(c, w, "SD", "progress_sd", 120.0),
     "progress_hd": lambda c, w: check_replay_progress(c, w, "HD", "progress_hd", 120.0),
@@ -463,6 +515,7 @@ CHECKS = {
                                                 "0:00:20", fbfe=True),
     "mixed_fastfwd_hd": lambda c, w: check_resume(c, w, "HD", "mixed_fastfwd_hd", "FORWARD",
                                                   "0:00:20", fbfe=True),
+    "osd_reconnect": check_osd_reconnect,
 }
 
 
