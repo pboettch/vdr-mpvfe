@@ -27,6 +27,11 @@ protected:
   cOsd *CreateOsd(int Left, int Top, uint Level) override;
   bool ProvidesTrueColor() override;
 
+public:
+  // Every ready client announced ARGB RLE, or none is connected (VDR's skins
+  // still choose then).
+  static bool TrueColor(cMpvfeDevice &device);
+
 private:
   cMpvfeDevice &device_;
 };
@@ -61,7 +66,12 @@ private:
   void SendArgb(int x, int y, int w, int h, const uint32_t *px, int stride);
   void SendLut8(int wnd, int x, int y, int w, int h, const uint8_t *idx, int colors,
                 const tColor *palette);
-  void Send(const std::vector<uint8_t> &cmd, const std::vector<uint8_t> &fallback = {});
+  // The same command to every client, or per client kind (Server::Osd).
+  void Send(const std::vector<uint8_t> &cmd);
+  void Send(const std::vector<uint8_t> &argb, const std::vector<uint8_t> &raw,
+            const std::vector<uint8_t> &palette);
+  std::vector<uint8_t> Lut8Command(int wnd, int x, int y, int w, int h, const uint8_t *idx,
+                                   int colors, const uint32_t *argb_palette);
 };
 
 } // namespace mpvfe

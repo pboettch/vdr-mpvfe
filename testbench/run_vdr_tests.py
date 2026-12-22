@@ -5,7 +5,10 @@
 Runs inside the test container (testbench/vdr/Containerfile), started by
 testbench/vdr/run.sh: generates recordings, starts a headless VDR, plays
 them with the headless client and checks what the client shows and what
-VDR's progress display says.
+VDR's progress display says. Live TV comes from the iptv plugin
+(testbench/vdr/livetv.sh, channels 2 SD and 3 HD); vdr-fbfe (headless,
+the protocol code of vdr-sxfe) checks compatibility with xine frontends,
+alone and next to vdr-mpvfe.
 
     run_vdr_tests.py CLIENT WORKDIR [check ...]
 
@@ -46,6 +49,11 @@ KNOWN_BY_PLUGIN = {"xineliboutput": {
     "fastrew_hd@2.8": "not paced: VDR sends trick pictures far ahead of the one shown (down to "
                   "the start of the recording), and without CLOCK the check only knows "
                   "the newest one received",
+    "mixed_fastfwd_hd": "as fastfwd_hd",
+    "live_switch@2.8": "VDR 2.8 sends PAT/PMT once while attaching the transfer, the plugin "
+                       "drops them on the channel switch: the client waits for the next "
+                       "ones (docs/lessons.md)",
+    "mixed_live@2.8": "as live_switch@2.8",
 }, "mpvfe": {}}
 KNOWN = KNOWN_BY_PLUGIN[PLUGIN]
 VDR_VERSION = ""  # "2.6", "2.8"
@@ -234,7 +242,156 @@ def log_time(log, pattern):
     return out
 
 
-def check_resume(client, work, rec, check, key, start):
+def start_fbfe(work, name):
+    """xineliboutput's vdr-fbfe, headless: the same protocol code as
+    vdr-sxfe (libxine2-xvdr), answers GETSTC, sends no extensions."""
+    log = os.path.join(work, name + "-fbfe.log")
+    p = subprocess.Popen(["vdr-fbfe", "--video=none", "--audio=none", "--nokbd",
+                          "xvdr+tcp://127.0.0.1:37890"],
+                         stdout=open(log, "w"), stderr=subprocess.STDOUT)
+    time.sleep(1.5)
+    return p, log
+
+
+# vdr-fbfe log lines that show a protocol mismatch: an ARGB OSD to a client
+# that did not ask for it, a window it never got
+FBFE_ERRORS = r"invalid parameter|ARGB overlay not supported|non-existing OSD"
+# its clock tuning running in a paused replay: it was not made the timing
+# master (MASTER 1). Only an error when it is the only client; next to a
+# CLOCK client (the master) it tunes its clock, as with xineliboutput when
+# it is not the first client.
+FBFE_NOT_MASTER = r"assertion failed"
+
+
+def stop_fbfe(fe, master=False):
+    """None if vdr-fbfe was still connected at the end and logged no
+    protocol error, else what went wrong. `master`: it is the only client."""
+    p, log = fe
+    alive = p.poll() is None
+    p.terminate()
+    try:
+        p.wait(5)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+    if not alive:
+        return "vdr-fbfe lost its connection"
+    pattern = FBFE_ERRORS + ("|" + FBFE_NOT_MASTER if master else "")
+    errors = sorted(set(m.group(0) for l in open(log, errors="replace")
+                        for m in [re.search(r"\] (.*(%s).*)" % pattern, l)] if m))
+    return "vdr-fbfe: %s" % errors[:3] if errors else None
+
+
+def plugin_stat():
+    """mpvfe's STAT: (bytes handed out, bytes dropped, [client lines])."""
+    if PLUGIN != "mpvfe":
+        return None
+    lines = svdrp.command(["PLUG mpvfe STAT"])[0][1]
+    m = re.search(r"stream (\d+) bytes, \d+ writes, dropped (\d+) bytes", lines[0])
+    return int(m.group(1)), int(m.group(2)), [l for l in lines[1:] if l.startswith("client")]
+
+
+def live_senders():
+    """livetv.sh streams running (iptv kills the old one on a switch)."""
+    r = subprocess.run(["pgrep", "-fa", "udp://127.0.0.1"], capture_output=True, text=True)
+    return [l.split()[0] + ":" + ("SD" if "/SD/" in l else "HD") for l in r.stdout.splitlines()
+            if "ffmpeg" in l]
+
+
+def check_live(client, work, check, join=False, fbfe=False):
+    """Live TV (the iptv plugin, livetv.sh): after each channel switch the
+    client shows the new channel's picture (size) within 4 s and then plays
+    in real time, and with `join` a client that connects to a running channel
+    does the same (the plugin keeps the PAT/PMT for it). `fbfe`: a vdr-fbfe
+    is connected the whole time and stays connected."""
+    fe = start_fbfe(work, check) if fbfe else None
+    segments = []
+    senders = []
+    if join:
+        svdrp.command(["CHAN 3"])
+        time.sleep(4)
+        segments.append((time.time(), "1280x720"))
+        p, log, osd = run_client(client, work, check, "sleep:1000", 12)
+    else:
+        p, log, osd = run_client(client, work, check, "sleep:1000", 30)
+        time.sleep(2)
+        for ch, size in ((2, "720x576"), (3, "1280x720"), (2, "720x576")):
+            segments.append((time.time(), size))
+            svdrp.command(["CHAN %d" % ch])
+            time.sleep(8)
+            senders.append(live_senders())
+    rc = p.wait()
+    stat = plugin_stat()
+    fe_error = stop_fbfe(fe) if fe else None
+    if rc != 0:
+        lost = [m.group(0) for t, m in log_time(log, r"connection lost.*")]
+        return fail(check, "client exited with %d: %s" % (rc, lost[-1:]))
+    shown = [t for t, m in log_time(log, r"first video frame after restart shown")]
+    sizes = log_time(log, r"VO: \[null\] (\d+x\d+)")
+    ends = [t for t, size in segments[1:]] + [time.time()]
+    report = []
+    for (t0, size), t1 in zip(segments, ends):
+        first = [t for t in shown if t0 <= t < t1]
+        if not first:
+            return fail(check, "no picture within %.0f s of the switch to %s" % (t1 - t0, size))
+        got = [m.group(1) for t, m in sizes if t0 <= t < t1]
+        if size not in got:
+            return fail(check, "picture size %s after the switch, expected %s" % (got, size))
+        if first[0] - t0 > 4.0:
+            return fail(check, "first picture %.1f s after the switch to %s" % (first[0] - t0, size))
+        # from 2.5 s after the first picture: after a live start the client
+        # may hold the picture once while it builds its buffer (VDR 2.6,
+        # up to 1 s, docs/lessons.md); after that it must run in real time
+        pos = status_positions(log, since=first[0] + 2.5)
+        pos = [(t, x) for t, x in pos if t < t1 - 0.5]
+        if len(pos) < 3:
+            return fail(check, "the picture did not run after the switch to %s" % size)
+        moved, took = pos[-1][1] - pos[0][1], pos[-1][0] - pos[0][0]
+        if abs(moved - took) > 1.0:
+            return fail(check, "%s: the picture moved %.1f s in %.1f s (live stream senders "
+                        "after each switch: %s)" % (size, moved, took, senders))
+        report.append("%s %.1f s" % (size, first[0] - t0))
+    if stat and stat[1]:
+        return fail(check, "the plugin dropped %d bytes" % stat[1])
+    if fe_error:
+        return fail(check, fe_error)
+    ok(check, "first picture after %s%s" % (", ".join(report),
+                                            ", vdr-fbfe connected too" if fbfe else ""))
+
+
+def check_fbfe_resume(client, work):
+    """vdr-fbfe alone (vdr-sxfe compatibility): replay from 0:00:20,
+    pause after 8 s, Stop. VDR saves the resume point from the position
+    the frontend reports (GETSTC), 10 s before it (RESUMEBACKUP) at the
+    previous I-frame: about 0:00:18."""
+    check = "fbfe_resume"
+    n = recordings()["HD"]
+    fe = start_fbfe(work, check)
+    t0 = time.time()
+    svdrp.command(["PLAY %d 0:00:20" % n])
+    time.sleep(8)
+    svdrp.command(["HITK Pause"])
+    paused = 20 + time.time() - t0
+    time.sleep(3)
+    stat = plugin_stat()
+    svdrp.command(["HITK Stop"])
+    time.sleep(1)
+    fe_error = stop_fbfe(fe, master=True)
+    if fe_error:
+        return fail(check, fe_error)
+    res = glob.glob(os.path.join(work, "video", "HD", "*.rec", "resume"))
+    m = re.search(r"I[= ](\d+)", open(res[0]).read()) if res else None
+    if not m:
+        return fail(check, "no resume point saved")
+    saved = int(m.group(1)) / 50.0 + 10  # the position VDR got, to about one GOP
+    if stat and stat[1]:
+        return fail(check, "the plugin dropped %d bytes" % stat[1])
+    if not -2.0 < saved - paused < 1.0:
+        return fail(check, "paused at about %.1f s, VDR saved %.1f s" % (paused, saved))
+    ok(check, "paused at about %.1f s, VDR saved %.1f s (%+.1f)" % (paused, saved, saved - paused))
+
+
+def check_resume(client, work, rec, check, key, start, fbfe=False):
     """Replay from `start`, press `key` (FORWARD, REWIND or PAUSE) for 1.5 s,
     then Play: replay goes on from the picture shown when Play was pressed
     (within 1.5 s) and in real time. The picture shown in trick play is the
@@ -244,12 +401,19 @@ def check_resume(client, work, rec, check, key, start):
     I-frame, 25 s of recording per second with 1 s GOPs; at the end VDR
     would stop replay, and Play would then start it from the beginning."""
     n = recordings()[rec]
+    fe = start_fbfe(work, check) if fbfe else None
     p, log, osd = run_client(client, work, check,
                              "sleep:6000,%s,sleep:1500,PLAY,sleep:7000" % key, 16)
     time.sleep(2)
     svdrp.command(["PLAY %d %s" % (n, start)])
     p.wait()
+    stat = plugin_stat()
     svdrp.command(["HITK Stop"])
+    fe_error = stop_fbfe(fe) if fe else None
+    if fe_error:
+        return fail(check, fe_error)
+    if stat and stat[1]:
+        return fail(check, "the plugin dropped %d bytes" % stat[1])
     keys = log_time(log, r"key (\S+) -> ")
     t_play = [t for t, k in keys if k.group(1) == "PLAY"]
     t_key = [t for t, k in keys if k.group(1) == key]
@@ -279,7 +443,8 @@ def check_resume(client, work, rec, check, key, start):
     if abs(resumed - shown) > 1.5:
         return fail(check, "Play resumed %+.1f s from the picture shown (%.1f s)"
                     % (resumed - shown, shown))
-    ok(check, "resumed %+.1f s from the picture shown, then in real time" % (resumed - shown))
+    ok(check, "resumed %+.1f s from the picture shown, then in real time%s"
+       % (resumed - shown, ", vdr-fbfe connected too" if fbfe else ""))
 
 
 CHECKS = {
@@ -290,6 +455,14 @@ CHECKS = {
     "fastfwd_sd": lambda c, w: check_resume(c, w, "SD", "fastfwd_sd", "FORWARD", "0:00:20"),
     "fastfwd_hd": lambda c, w: check_resume(c, w, "HD", "fastfwd_hd", "FORWARD", "0:00:20"),
     "fastrew_hd": lambda c, w: check_resume(c, w, "HD", "fastrew_hd", "REWIND", "0:01:40"),
+    "live_switch": lambda c, w: check_live(c, w, "live_switch"),
+    "live_join": lambda c, w: check_live(c, w, "live_join", join=True),
+    "fbfe_resume": check_fbfe_resume,
+    "mixed_live": lambda c, w: check_live(c, w, "mixed_live", fbfe=True),
+    "mixed_pause_sd": lambda c, w: check_resume(c, w, "SD", "mixed_pause_sd", "PAUSE",
+                                                "0:00:20", fbfe=True),
+    "mixed_fastfwd_hd": lambda c, w: check_resume(c, w, "HD", "mixed_fastfwd_hd", "FORWARD",
+                                                  "0:00:20", fbfe=True),
 }
 
 

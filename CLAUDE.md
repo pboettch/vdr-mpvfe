@@ -29,7 +29,9 @@ test against a real VDR.
   of the headless client against it), `gen_media.sh` (test channels), `run_vdr_tests.py`
   (headless client against a real VDR, in the container).
 - `testbench/vdr/` — container with a real VDR (2.6.9 or 2.8) and the xineliboutput server:
-  `Containerfile`, `run.sh` (host entry point), `make_recordings.sh`, `start_vdr.sh`, `svdrp.py`.
+  `Containerfile`, `run.sh` (host entry point), `make_recordings.sh`, `start_vdr.sh`, `svdrp.py`,
+  `livetv.sh` (live TV: the iptv plugin plays the SD/HD recordings as channels 2 and 3).
+  vdr-fbfe (headless `--video=none`) stands in for vdr-sxfe.
 - `tools/` — debugging helpers (see below).
 
 ## Build and test

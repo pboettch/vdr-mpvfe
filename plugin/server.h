@@ -85,7 +85,13 @@ public:
   // OSD command (already serialized, "OSDCMD\r\n" + header + palette +
   // data). `argb` is the ARGB RLE variant for clients that announced it,
   // `fallback` the one for the others (may be empty: not sent).
-  void Osd(const std::vector<uint8_t> &argb, const std::vector<uint8_t> &fallback);
+  // An OSD command for every client: `argb` to those that announced ARGB
+  // RLE, `raw` to those with ARGB only, `palette` (if not empty) to the
+  // others. Size, close and palette commands are the same for all.
+  void Osd(const std::vector<uint8_t> &argb, const std::vector<uint8_t> &raw,
+           const std::vector<uint8_t> &palette);
+  // A ready client without ARGB overlays (needs the palette version).
+  bool AnyWithoutArgb();
 
   // ---- Clock (CLOCK/PACE) ----
   // True if the primary client reports its position (CLOCK).
@@ -112,6 +118,7 @@ private:
     bool control_mode = false;  // sent CONTROL
     bool config_ok = false;     // sent CONFIG
     bool argb_rle = false;      // INFO ARGBOSD RLE
+    bool argb = false;          // INFO ARGBOSD (with or without RLE)
     bool ext_clock = false, ext_pace = false;
     std::string inbuf;
     std::string ctrl_out;       // queued control output
@@ -150,6 +157,10 @@ private:
   int64_t stc_value_ = -1;
   StreamClock clock_;
   int clock_client_ = -1;       // primary client for CLOCK, -1: none
+  // Timing master ("MASTER 1", as xineliboutput): the clock client, else the
+  // first ready one. xine frontends (vdr-sxfe) play replay on a fixed clock
+  // only as master; the others tune their clock to their buffer fill.
+  int master_client_ = -1;
 
   void Wake();
   void QueueControlLocked(Client &c, const std::string &line);

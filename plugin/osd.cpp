@@ -5,6 +5,7 @@
 #include "server.h"
 
 #include "osd_command.h"   // the client's OSD wire format (src/core)
+#include "quantize.h"
 #include "rle.h"
 
 #include <algorithm>
@@ -48,11 +49,17 @@ cMpvfeOsdProvider::~cMpvfeOsdProvider()
     o->Detach();
 }
 
+bool cMpvfeOsdProvider::TrueColor(cMpvfeDevice &device)
+{
+  // Clients announce ARGB RLE ("INFO ARGBOSD RLE"); vdr-mpvfe does, and
+  // vdr-sxfe with a video driver that has ARGB overlays. Without clients
+  // VDR's skins still choose now, so say yes.
+  return device.Server().AllArgbRle() || !device.Server().HasClients();
+}
+
 bool cMpvfeOsdProvider::ProvidesTrueColor()
 {
-  // Clients announce ARGB RLE ("INFO ARGBOSD RLE"); vdr-sxfe and vdr-mpvfe
-  // both do. Without clients VDR's skins still choose now, so say yes.
-  return device_.Server().AllArgbRle() || !device_.Server().HasClients();
+  return TrueColor(device_);
 }
 
 cOsd *cMpvfeOsdProvider::CreateOsd(int Left, int Top, uint Level)
@@ -126,8 +133,11 @@ eOsdError cMpvfeOsd::CanHandleAreas(const tArea *Areas, int NumAreas)
     return r;
   if (NumAreas > kMaxWindows)
     return oeTooManyAreas;
+  // Skins (LCARS) ask for 32 bpp first and fall back to a palette: a
+  // client without ARGB overlays (vdr-sxfe on some video drivers) would
+  // show nothing of a true color OSD.
   if (NumAreas == 1 && Areas[0].bpp == 32)
-    return oeOk;
+    return device_ && cMpvfeOsdProvider::TrueColor(*device_) ? oeOk : oeBppNotSupported;
   for (int i = 0; i < NumAreas; i++)
     if (Areas[i].bpp < 1 || Areas[i].bpp > 8)
       return oeBppNotSupported;
@@ -154,10 +164,17 @@ eOsdError cMpvfeOsd::SetAreas(const tArea *Areas, int NumAreas)
   return r;
 }
 
-void cMpvfeOsd::Send(const std::vector<uint8_t> &cmd, const std::vector<uint8_t> &fallback)
+void cMpvfeOsd::Send(const std::vector<uint8_t> &cmd)
 {
   if (device_)
-    device_->Server().Osd(cmd, fallback.empty() ? cmd : fallback);
+    device_->Server().Osd(cmd, cmd, cmd);
+}
+
+void cMpvfeOsd::Send(const std::vector<uint8_t> &argb, const std::vector<uint8_t> &raw,
+                     const std::vector<uint8_t> &palette)
+{
+  if (device_)
+    device_->Server().Osd(argb, raw, palette);
 }
 
 void cMpvfeOsd::SendSize()
@@ -226,17 +243,31 @@ void cMpvfeOsd::SendArgb(int x, int y, int w, int h, const uint32_t *px, int str
   hr.datalen = uint32_t(rle.size());
   hr.num_rle = num_rle;
   hr.has_data = true;
-  // Clients without ARGB RLE get the raw pixels (server byte order).
+  // Clients with ARGB but without RLE get the raw pixels (server byte
+  // order), clients without ARGB overlays a palette of 256 colors.
   vdrfe::OsdCommandHeader hw = hd;
   hw.cmd = vdrfe::OsdCmdId::SetArgb;
   hw.datalen = uint32_t(rect.size() * 4);
   hw.has_data = true;
+  std::vector<uint8_t> palette;
+  if (device_->Server().AnyWithoutArgb()) {
+    std::vector<uint8_t> idx;
+    std::vector<uint32_t> pal = vdrfe::quantize_argb(rect.data(), rect.size(), idx);
+    palette = Lut8Command(windows_[0], x, y, w, h, idx.data(), int(pal.size()), pal.data());
+  }
   Send(Serialize(hr, nullptr, 0, rle.data(), rle.size()),
-       Serialize(hw, nullptr, 0, (const uint8_t *)rect.data(), rect.size() * 4));
+       Serialize(hw, nullptr, 0, (const uint8_t *)rect.data(), rect.size() * 4), palette);
 }
 
 void cMpvfeOsd::SendLut8(int wnd, int x, int y, int w, int h, const uint8_t *idx, int colors,
                          const tColor *palette)
+{
+  Send(Lut8Command(wnd, x, y, w, h, idx, colors, (const uint32_t *)palette));
+}
+
+std::vector<uint8_t> cMpvfeOsd::Lut8Command(int wnd, int x, int y, int w, int h,
+                                            const uint8_t *idx, int colors,
+                                            const uint32_t *palette)
 {
   std::vector<uint8_t> clut(size_t(colors) * 4);
   for (int i = 0; i < colors; i++) {
@@ -265,7 +296,7 @@ void cMpvfeOsd::SendLut8(int wnd, int x, int y, int w, int h, const uint8_t *idx
   hd.has_palette = colors > 0;
   if (refresh_)
     hd.flags |= vdrfe::OSDFLAG_REFRESH;
-  Send(Serialize(hd, clut.data(), clut.size(), rle.data(), rle.size()));
+  return Serialize(hd, clut.data(), clut.size(), rle.data(), rle.size());
 }
 
 void cMpvfeOsd::Flush()

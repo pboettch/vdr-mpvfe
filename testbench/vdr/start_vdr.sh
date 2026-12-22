@@ -15,8 +15,16 @@ video=${2:?video directory}
 shift 2
 conf="$work/conf"
 mkdir -p "$conf/plugins/xineliboutput" "$work/cache"
-# one channel, so that VDR has something to tune (nothing can be received)
-echo 'Test;Test:12188:hC34M2S0:S19.2E:27500:5110=2:5120=deu@3:0:0:1:1:1:0' > "$conf/channels.conf"
+# channel 1: something to tune at start (nothing can be received); 2 and 3:
+# live TV through the iptv plugin, the SD and HD recordings looped in real
+# time by livetv.sh
+cat > "$conf/channels.conf" <<EOF
+Test;Test:12188:hC34M2S0:S19.2E:27500:5110=2:5120=deu@3:0:0:1:1:1:0
+Live SD;IPTV:10:S=0|P=0|F=EXT|U=livetv.sh|A=1:I:0:256=2:257=deu@3:0:0:1:0:0:10
+Live HD;IPTV:20:S=0|P=0|F=EXT|U=livetv.sh|A=2:I:0:256=27:257=deu@3:0:0:1:0:0:20
+EOF
+install -D -m755 "$(dirname "$0")/livetv.sh" /usr/share/vdr/plugins/iptv/livetv.sh
+export VDRFE_VIDEO="$video"
 printf '127.0.0.1\n0.0.0.0/0\n' > "$conf/svdrphosts.conf"
 printf '127.0.0.1\n0.0.0.0/0\n' > "$conf/plugins/xineliboutput/allowed_hosts.conf"
 : > "$conf/setup.conf"
@@ -33,7 +41,7 @@ setpriv --reuid=vdr --regid=vdr --init-groups \
   vdr -c "$conf" -E "$work/epg.data" --cachedir="$work/cache" \
   -L /usr/lib/vdr/plugins -v "$video" -r /usr/share/vdr \
   --no-kbd -l 3 --log=3 -p 6419 \
-  -P "$plugin" \
+  -P "$plugin" -P "iptv --devices=1" \
   "$@" > "$work/vdr.log" 2>&1 &
 echo $! > "$work/vdr.pid"
 

@@ -32,6 +32,7 @@ add_library(vdrfe_core STATIC
   src/core/osd_command.cpp
   src/core/rle.cpp
   src/core/osd_compositor.cpp
+  src/core/quantize.cpp
   src/core/stream_parsers.cpp
   src/core/ts_psi.cpp
   src/core/ts_retime.cpp
@@ -119,6 +120,7 @@ if(VDRFE_BUILD_TESTS)
     tests/test_stream_buffer.cpp
     tests/test_options.cpp
     tests/test_plugin_clock.cpp
+    tests/test_quantize.cpp
     src/app/stream_buffer.cpp
     src/app/options.cpp
     plugin/clock.cpp

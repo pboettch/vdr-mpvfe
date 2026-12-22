@@ -211,7 +211,7 @@ How the `cDevice` calls map (VDR 2.8.4 `device.h`):
 | `SetAudioTrackDevice`, `SetDigitalAudioDevice`, `SetVolumeDevice`, `SetAudioChannelDevice` | forwarded as today |
 | `GetOsdSize`, `GetVideoSize` | from the client's reported window/video size (as xineliboutput) |
 | `GrabImage` | not supported at first |
-| `cOsdProvider` | true-color OSD, sent as ARGB RLE (or HDMV for palette skins) with dirty rectangles |
+| `cOsdProvider` | true-color OSD when every client announced ARGB (or none is connected), sent as ARGB RLE (or HDMV for palette skins) with dirty rectangles; `CanHandleAreas` gives the same answer for 32 bpp; clients without ARGB get a true color OSD reduced to 256 colors |
 | keys | `KEY` lines into `cRemote`, both key name schemes |
 
 **Primary client.** With several clients one of them provides the clock:
@@ -219,7 +219,10 @@ the one configured as primary, else the first connected that has shown a
 picture. The others are fed the same stream and are paced, but their
 positions do not decide what VDR does. This removes the "first answer
 wins" behaviour (a frontend on the VDR machine itself shifting resume
-points).
+points). Implemented: the first ready CLOCK client; it also gets
+`MASTER 1` (without a CLOCK client the first ready client does), so xine
+frontends play replay on a fixed clock as with xineliboutput. A
+configurable primary is still to do.
 
 ## Client side (vdr-mpvfe)
 
@@ -244,12 +247,20 @@ points).
   (`PLAY`, `HITK`, `LSTR`) drives it; `testbench/run_vdr_tests.py` checks
   the picture, VDR's progress display (OSD dumps) and where Play resumes
   after pause and trick play. Its known failures with xineliboutput
-  (progress ahead, the 1024-frame limit) pass with mpvfe. Still to add:
-  jumps, still pictures, pause at the last mark, an old PES
-  recording, the slow-link proxy, and live TV from a looped TS (to cover
-  the 2.8 PAT/PMT loss).
-* **Compatibility**: the same scenarios with vdr-sxfe headless and with
-  vdr-mpvfe without extensions.
+  (progress ahead, the 1024-frame limit) pass with mpvfe. Live TV comes
+  from the iptv plugin (`testbench/vdr/livetv.sh` loops the SD and HD
+  recordings in real time over UDP): channel switches and a client
+  joining a running channel (it covers the 2.8 PAT/PMT loss, a known
+  failure of xineliboutput: first picture after 4.4 s). Still to add:
+  jumps, still pictures, pause at the last mark, an old PES recording,
+  the slow-link proxy.
+* **Compatibility**: vdr-fbfe (xineliboutput's frontend, headless with
+  `--video=none`; the protocol code of vdr-sxfe) alone in a replay (VDR's
+  resume point from its position) and next to vdr-mpvfe in live TV and
+  trick play; its log must show no protocol error. Found and fixed with
+  it: `MASTER 1` for the timing client (else xine frontends tune their
+  clock in replay), 32 bpp areas only when all clients have ARGB, and a
+  256 color version of true color OSDs for clients without ARGB.
 * Measured against the old plugin as the baseline: replay speed before the
   last mark over 40 ms, time from Play at a mark to the first picture,
   progress display error after a jump.
@@ -262,8 +273,9 @@ this repository; the real-VDR test bench comes first and is in place.
 1. **Replay core with CLOCK and PACE**: device, stream to clients, keys,
    OSD; measured with the real-VDR test bench against xineliboutput.
    Done (above); `VDRFE_PLUGIN=mpvfe testbench/vdr/run.sh 2.8` runs the
-   checks against it. Not yet checked: live TV, still pictures and cutting
-   marks, the last mark, PES recordings, several clients, vdr-sxfe.
+   checks against it. Live TV, several clients and xine frontends
+   (vdr-fbfe for vdr-sxfe) checked since. Not yet checked: still pictures
+   and cutting marks, the last mark, PES recordings.
 2. **GEN, primary client, `DrainDevice`**, live TV (PAT/PMT kept).
 3. **Report the two 2.8 issues to VDR** independently.
 

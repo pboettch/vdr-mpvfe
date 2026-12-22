@@ -32,7 +32,7 @@ DEFINES += -DPLUGIN_NAME_I18N='"$(PLUGIN)"' -DMPVFE_VERSION='"$(VERSION)"'
 CXXFLAGS += -std=gnu++17 -Wall -Wextra -Wno-unused-parameter
 
 SRCS = mpvfe.cpp device.cpp server.cpp osd.cpp clock.cpp
-CORE_SRCS = $(CORE)/rle.cpp $(CORE)/osd_command.cpp
+CORE_SRCS = $(CORE)/rle.cpp $(CORE)/osd_command.cpp $(CORE)/quantize.cpp
 OBJS = $(SRCS:%.cpp=$(BUILDDIR)/%.o) $(CORE_SRCS:$(CORE)/%.cpp=$(BUILDDIR)/core/%.o)
 
 all: $(SOFILE)

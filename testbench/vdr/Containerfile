@@ -49,4 +49,24 @@ RUN mkdir /src && cd /src \
  && ls /usr/lib/vdr/plugins/ \
  && rm -rf /var/lib/apt/lists/*
 
+# Live TV without DVB hardware: the iptv plugin (vdr-portal's source
+# package, built against this VDR) receives a channel from a script that
+# sends a TS over UDP (testbench/vdr/livetv.sh). vdr-fbfe: xineliboutput's
+# frontend, headless with --video=none; the same protocol code
+# (libxine2-xvdr) as vdr-sxfe, which needs an X server.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev gettext \
+      xineliboutput-fbfe libxine2-xvdr \
+ && curl -fsSLo /usr/share/keyrings/vdr-portal-archive-keyring.gpg \
+      https://apt.vdr-portal.de/vdr-portal-archive-keyring.gpg \
+ && printf 'Types: deb-src\nURIs: https://apt.vdr-portal.de/\nSuites: trixie-main trixie-vdr-stable\nComponents: main\nSigned-By: /usr/share/keyrings/vdr-portal-archive-keyring.gpg\n' \
+      > /etc/apt/sources.list.d/vdr-portal-src.sources \
+ && apt-get update \
+ && cd /src && apt-get source --only-source vdr-plugin-iptv \
+ && cd vdr-plugin-iptv-*/ \
+ && make -j"$(nproc)" \
+ && make install \
+ && ls /usr/lib/vdr/plugins/ \
+ && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /work

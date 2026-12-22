@@ -205,9 +205,13 @@ read-ahead to 3 s of playing time (`PACE`). Measured in the container test
 bench (VDR 2.6.9 and 2.8.4, generated 2 min recordings): VDR's progress
 display within 0.1 s of the picture (xineliboutput: 57 s ahead for SD at
 1 Mbit/s, 4-6 s for HD), and Play after fast forward/rewind resumes on the
-picture shown. Replay only so far: live TV, cutting marks, PES recordings
-and several clients are not checked yet. Design and plan:
-[docs/server-plugin.md](docs/server-plugin.md).
+picture shown. Live TV (channel switches, a client joining a running
+channel) shows the first picture within 0.2-1.4 s. xine frontends
+(vdr-sxfe, checked with vdr-fbfe) work alone and next to vdr-mpvfe: they
+get the timing master role as with xineliboutput, and a true color OSD
+reduced to 256 colors if their video driver has no ARGB overlays. Not
+checked yet: cutting marks, still pictures, PES recordings. Design and
+plan: [docs/server-plugin.md](docs/server-plugin.md).
 
 ```bash
 make -C plugin && sudo make -C plugin install   # needs vdr-dev (vdr.pc)
@@ -255,8 +259,11 @@ ctest --test-dir build --output-on-failure
   server plugin, generates test recordings, starts VDR headless and runs
   `testbench/run_vdr_tests.py`: replay from SVDRP `PLAY`, picture in real
   time, VDR's progress display against the picture, where Play resumes
-  after pause, fast forward and fast rewind, and how far VDR reads ahead
-  in a radio replay. Server-side problems are
+  after pause, fast forward and fast rewind, how far VDR reads ahead
+  in a radio replay, live TV through the iptv plugin (channel switches
+  with SVDRP `CHAN`, joining a running channel), and xineliboutput's
+  vdr-fbfe (headless, vdr-sxfe's protocol code) alone and next to
+  vdr-mpvfe. Server-side problems are
   reported as known failures (`VDRFE_STRICT=1` makes them fail).
   `VDRFE_PLUGIN=mpvfe` runs the same checks against this repository's
   server plugin. CI runs both plugins on both versions.

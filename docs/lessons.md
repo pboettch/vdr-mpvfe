@@ -217,6 +217,22 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
 - **With CLOCK, resume after trick play is exact**: VDR resumes at the frame nearest to the
   position the plugin answers, and that is the picture the client last reported (measured
   0.0 s off after FastFwd and FastRew, SD and HD, VDR 2.6.9 and 2.8.4).
+- **xine frontends (vdr-sxfe, vdr-fbfe) need `MASTER 1` in replay**: it sets their fixed
+  clock. Without it they tune their clock to their buffer fill in replay as in live TV
+  (`adjust_scr_speed`, also in a paused replay, where it logs `vdr_adjust_realtime_speed:
+  assertion failed: this->is_paused is true`). xineliboutput sends it to the first TCP
+  client and `MASTER 0` when that changes; mpvfe to the CLOCK client, else the first ready
+  one. A second xine frontend next to the master tunes its clock in both plugins.
+- **Skins ask `CanHandleAreas()` for 32 bpp and fall back to a palette** (LCARS): accepting
+  32 bpp whenever `ProvidesTrueColor()` says no gave vdr-fbfe a true color OSD it cannot
+  show (`ARGB overlay not supported by video driver`, then `invalid parameter in control
+  message OSDCMD` and `OSD_Close(0): non-existing OSD`). Both must give the same answer.
+- **An OSD opened while no client is connected is true color** (mpvfe says yes then, for
+  skins that choose once; xineliboutput says no), and VDR does not reopen it when a client
+  connects: VDR's channel display at startup is one. A client without ARGB overlays that
+  connects while it is open gets it reduced to 256 colors (`src/core/quantize.cpp`).
+  vdr-fbfe with `--video=none` and xine drivers without ARGB layers announce no
+  `INFO ARGBOSD`.
 
 ## mpv, libmpv and ffmpeg
 
@@ -358,6 +374,23 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   binary (`--version`) in CI is what catches a bundle that does not load.
 
 ## Testing
+
+- **Live TV in the container without DVB hardware**: the iptv plugin's EXT protocol runs a
+  script per channel (`<resource dir>/plugins/iptv/<script> <A> <udp port>`) that sends a
+  TS over UDP; `ffmpeg -re -stream_loop -1 -c copy` loops a generated recording in real
+  time (`testbench/vdr/livetv.sh`). Its FILE protocol reads with a fixed delay and is not
+  paced. Debian 13 has no iptv package for VDR 2.6: vdr-portal's source package builds
+  against 2.6.9 too.
+- **iptv's EXT script can run twice for one tuning** (VDR 2.6): two senders on one UDP port
+  interleave two streams and the client plays at half speed. `livetv.sh` keeps one sender
+  per port. Seen in the bench, not on a real server: after a live start on VDR 2.6 the
+  client sometimes holds the first picture up to about 1 s while its buffer grows from 0.3
+  to 1 s, then runs in real time (open, client side).
+- **vdr-fbfe runs headless** with `--video=none --audio=none --nokbd` (it only complains
+  about `/dev/tty`); vdr-sxfe needs an X server even with `--video=none`. Both use the same
+  protocol code (libxine2-xvdr), so vdr-fbfe stands in for vdr-sxfe in the bench. It
+  cannot show ARGB OSDs. VDR's resume file reads `I 899` (frames) after Stop, 10 s
+  (RESUMEBACKUP) before the position the device reported.
 
 - **Before blaming the client for picture distortions in a replay, read the recording's
   `info` file**: VDR 2.6 stores the stream errors it counted while recording as `O <n>`.

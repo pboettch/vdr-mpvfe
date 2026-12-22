@@ -269,7 +269,7 @@ std::string cServer::Stat()
   std::string s = "stream " + std::to_string(stream_pos_) + " bytes, " +
                   std::to_string(frames_) + " writes, dropped " +
                   std::to_string(dropped_bytes_) + " bytes, clock client " +
-                  std::to_string(clock_client_);
+                  std::to_string(clock_client_) + ", master " + std::to_string(master_client_);
   for (auto &c : clients_)
     if (c)
       s += "\nclient " + std::to_string(c->id) + (c->ready() ? " ready" : " connecting") +
@@ -315,13 +315,23 @@ bool cServer::QueuesEmpty()
   return MaxQueued() == 0;
 }
 
-void cServer::Osd(const std::vector<uint8_t> &argb, const std::vector<uint8_t> &fallback)
+bool cServer::AnyWithoutArgb()
+{
+  std::lock_guard<std::mutex> lk(mtx_);
+  for (auto &c : clients_)
+    if (c && c->ready() && !c->argb)
+      return true;
+  return false;
+}
+
+void cServer::Osd(const std::vector<uint8_t> &argb, const std::vector<uint8_t> &raw,
+                  const std::vector<uint8_t> &palette)
 {
   std::lock_guard<std::mutex> lk(mtx_);
   for (auto &c : clients_) {
     if (!c || !c->ready())
       continue;
-    const std::vector<uint8_t> &v = (c->argb_rle && !argb.empty()) ? argb : fallback;
+    const std::vector<uint8_t> &v = c->argb_rle ? argb : c->argb ? raw : palette;
     if (v.empty())
       continue;
     if (c->ctrl_out.size() > kMaxCtrlOut) {
@@ -390,6 +400,18 @@ void cServer::UpdatePrimaryLocked()
     clock_client_ = primary;
     clock_.forget_reports();
     isyslog("mpvfe: clock from client %d", primary);
+  }
+  int master = primary;
+  for (auto &c : clients_)
+    if (master < 0 && c && c->ready())
+      master = c->id;
+  if (master != master_client_) {
+    if (master_client_ >= 0 && clients_[master_client_])
+      QueueControlLocked(*clients_[master_client_], "MASTER 0");
+    if (master >= 0)
+      QueueControlLocked(*clients_[master], "MASTER 1");
+    master_client_ = master;
+    Wake();
   }
 }
 
@@ -809,9 +831,10 @@ void cServer::HandleLine(Client &c, const std::string &line)
     if (OnClientReady)
       OnClientReady();
   } else if (starts_with(line, "INFO ")) {
-    if (starts_with(line, "INFO ARGBOSD RLE")) {
+    if (starts_with(line, "INFO ARGBOSD")) {
       std::lock_guard<std::mutex> lk(mtx_);
-      c.argb_rle = true;
+      c.argb = true;
+      c.argb_rle = c.argb_rle || starts_with(line, "INFO ARGBOSD RLE");
     }
   } else if (starts_with(line, "CLOSE")) {
     std::lock_guard<std::mutex> lk(mtx_);
@@ -829,6 +852,9 @@ void cServer::SendConfigLocked(Client &c)
 {
   for (auto &k : state_order_)
     QueueControlLocked(c, state_[k]);
+  // as xineliboutput's defaults: xine frontends (vdr-sxfe) follow the
+  // server's pace in live TV with "Sync"
+  QueueControlLocked(c, "SCR Sync 90000");
   QueueControlLocked(c, "CONFIG END");
   QueueControlLocked(c, "CLEAR");
   // The stream generation (DISCARD position) this client starts in: it

@@ -120,6 +120,7 @@ does not use it.
 | `PLAYFILE`, `GETPOS`, `GETLENGTH`, `GETAUTOPLAYSIZE`, `SEEK` | media player (plays files from the server via HTTP); vdr-mpvfe answers `RESULT <token> -1` (not supported) |
 | `CONFIG END` | end of the configuration block |
 | `AUDIOCOMPRESSION`, `AUDIOSURROUND`, `SPEAKERS`, `EQUALIZER`, `POST`, `OVERSCAN`, `VIDEO_PROPERTIES`, `SCR`, `HDMODE`, `CLEAR`, `MASTER`, `AUDIOSTREAM`, `SPUSTREAM`, `SUBSTREAM`, ... | xine specific settings, ignored by vdr-mpvfe |
+| `MASTER 1` / `MASTER 0` | the client is (no longer) the timing master: xine frontends then play replay on a fixed clock instead of tuning it to their buffer fill. xineliboutput sends it to the first TCP client, the mpvfe plugin to the CLOCK client, else the first one. `SCR Sync 90000` (end of `CONFIG`) starts the live sync of xine frontends |
 
 ## Trick play
 
