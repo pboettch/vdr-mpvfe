@@ -590,6 +590,111 @@ TEST(session_no_pushes_after_a_key_until_the_flush)
            std::string("STC 3242675324"));
 }
 
+TEST(session_holds_the_answer_to_a_request_sent_before_the_key)
+{
+  // Slow link: the progress display asks, a pushed line answers it, the
+  // client sends Play, then receives the request. Its own answer would
+  // reach the server after the flush and pause replay at the still picture
+  // (VDR 2.8, last cut mark): it waits for the flush and then reports the
+  // position before the new stream.
+  Fixture f;
+  f.s.config_sent(std::chrono::steady_clock::now() - std::chrono::milliseconds(40));
+  f.s.handle_line("CONFIG END");  // round trip: 40 ms
+  f.frame(0, psi_header());
+  f.frame(376, video_pes(3242855324));
+  f.player.stc_value = 3242855324;  // the still picture at the mark
+  f.s.handle_line("GETSTC");        // progress display: pushes start
+  size_t answers = f.sent.size();
+  auto now = std::chrono::steady_clock::now();
+  CHECK_EQ(f.s.stc_push_line(now), std::string("STC 3242855324"));
+  f.s.key_sent(now);  // Play
+  f.s.handle_line("GETSTC");  // sent before the server read Play
+  CHECK_EQ(f.sent.size(), answers);
+  CHECK(f.s.answer_held());
+  CHECK(f.s.stc_push_line(now + std::chrono::milliseconds(10)).empty());
+  f.s.handle_line("DISCARD 564 0");
+  f.player.stc_value = -1;
+  CHECK_EQ(f.s.stc_push_line(now + std::chrono::milliseconds(20)),
+           std::string("STC 3242675324"));  // 2 s before the old picture
+  CHECK(!f.s.answer_held());
+  CHECK_EQ(f.s.stats().stc_held, uint64_t(1));
+
+  // two requests held, no flush within a round trip plus
+  // kDeferredAnswerMs: one of them may have been sent after the server read
+  // the key (Empty() asks before flushing) and gets the position as it is;
+  // the other waits for the flush
+  f.frame(564, video_pes(3242855324));
+  f.player.stc_value = 3242855324;
+  f.s.handle_line("GETSTC");
+  answers = f.sent.size();
+  now = std::chrono::steady_clock::now();
+  CHECK(!f.s.stc_push_line(now).empty());
+  f.s.key_sent(now);  // FastFwd
+  f.s.handle_line("GETSTC");
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.size(), answers);
+  auto deadline = now + std::chrono::milliseconds(40 + Session::kDeferredAnswerMs);
+  CHECK(f.s.stc_push_line(deadline - std::chrono::milliseconds(10)).empty());
+  CHECK_EQ(f.s.stc_push_line(deadline + std::chrono::milliseconds(1)),
+           std::string("STC 3242855324"));
+  CHECK(f.s.stc_push_line(deadline + std::chrono::milliseconds(5)).empty());
+  CHECK(f.s.answer_held());
+  f.s.handle_line("DISCARD 640 0");
+  f.player.stc_value = -1;
+  CHECK_EQ(f.s.stc_push_line(deadline + std::chrono::milliseconds(10)),
+           std::string("STC 3242675324"));
+  CHECK(!f.s.answer_held());
+
+  // a stream reopened after a still picture is no flush: the held answer
+  // still waits (VDR 2.8 at the last mark asks it to decide on pausing)
+  f.s.handle_line("STILL 1");
+  f.frame(640, video_pes(3242855324));
+  f.s.handle_line("FLUSH 0 0 0");  // ends the still's stream
+  f.s.handle_line("STILL 0");
+  f.player.stc_value = 3242855324;
+  f.s.handle_line("GETSTC");
+  now = std::chrono::steady_clock::now();
+  CHECK(!f.s.stc_push_line(now).empty());
+  f.s.key_sent(now);  // Play
+  f.s.handle_line("GETSTC");
+  CHECK(f.s.answer_held());
+  f.frame(800, video_pes(3242858924));  // reopens the stream
+  CHECK(f.s.stc_push_line(now + std::chrono::milliseconds(10)).empty());
+  CHECK(f.s.answer_held());
+  CHECK_EQ(f.s.stc_push_line(now + std::chrono::milliseconds(40 + Session::kDeferredAnswerMs + 1)),
+           std::string("STC 3242855324"));
+  f.s.handle_line("DISCARD 900 0");
+  f.frame(900, video_pes(3242855324));
+
+  // a key that flushes nothing: held answers are dropped when the key
+  // hold ends (pushed lines answered them)
+  f.frame(950, video_pes(3242855324));
+  f.player.stc_value = 3242855324;
+  f.s.handle_line("GETSTC");
+  now = std::chrono::steady_clock::now();
+  CHECK(!f.s.stc_push_line(now).empty());
+  f.s.key_sent(now);  // Menu
+  f.s.handle_line("GETSTC");
+  f.s.handle_line("GETSTC");
+  CHECK(!f.s.stc_push_line(now + std::chrono::milliseconds(200)).empty());  // one
+  CHECK(f.s.answer_held());
+  f.s.stc_push_line(now + std::chrono::milliseconds(Session::kKeyPushHoldMs + 1));
+  CHECK(!f.s.answer_held());
+
+  // a request more than a round trip after the key was sent after the
+  // server read it (Empty() before the flush): answered at once
+  f.s.handle_line("DISCARD 1000 0");
+  f.frame(1000, video_pes(3242855324));
+  f.s.handle_line("GETSTC");
+  answers = f.sent.size();
+  now = std::chrono::steady_clock::now();
+  CHECK(!f.s.stc_push_line(now).empty());
+  f.s.key_sent(now - std::chrono::milliseconds(60));
+  f.s.handle_line("GETSTC");
+  CHECK_EQ(f.sent.size(), answers + 1);
+  CHECK_EQ(f.sent.back(), std::string("STC 3242855324"));
+}
+
 TEST(session_pushed_stc_reports_newest_trick_picture_in_tight_loop)
 {
   Fixture f;
@@ -735,6 +840,57 @@ TEST(session_still_picture_ends_stream_after_the_picture)
   f.s.handle_line("FLUSH 60 " + std::to_string(pos + 188) + " 0");
   f.s.tick(std::chrono::steady_clock::now() + std::chrono::seconds(2));
   CHECK_EQ(f.player.ended.size(), size_t(1));
+}
+
+TEST(session_paused_stream_without_picture_ends_when_data_stops)
+{
+  // VDR 2.8, Play at the last cut mark: paused at once, then the mark's
+  // frames arrive. A paused decoder would hold them back: end the stream.
+  // With a picture on screen a pause ends nothing.
+  Fixture f;
+  f.frame(0, psi_header());
+  f.s.handle_line("TRICKSPEED 0");
+  f.frame(376, video_pes(900000));
+  f.player.stc_value = 900000;  // shown
+  auto now = std::chrono::steady_clock::now();
+  f.s.tick(now + std::chrono::milliseconds(Session::kTrickIdleMs + 50));
+  CHECK(f.player.ended.empty());
+  f.s.handle_line("DISCARD 564 0");
+  f.frame(564, video_pes(990000));
+  f.player.stc_value = -1;  // nothing of the new stream shown
+  now = std::chrono::steady_clock::now();
+  f.s.tick(now + std::chrono::milliseconds(100));
+  CHECK(f.player.ended.empty());
+  f.s.tick(now + std::chrono::milliseconds(Session::kTrickIdleMs + 50));
+  CHECK_EQ(f.player.ended.size(), size_t(1));
+  // Play: more data reopens the stream
+  int restarts = f.player.restarts;
+  f.s.handle_line("TRICKSPEED 1");
+  f.frame(900, video_pes(993600));
+  CHECK_EQ(f.player.restarts, restarts + 1);
+}
+
+TEST(session_data_after_a_still_picture_starts_with_the_picture)
+{
+  // Play from a still without a flush (xineliboutput's IBP trick speed):
+  // the frames after the still refer to its I-frame, so the stream opened
+  // for them starts with the still picture's data.
+  Fixture f;
+  f.frame(0, psi_header());
+  f.s.handle_line("DISCARD 376 0");
+  f.s.handle_line("STILL 1");
+  auto pic = video_pes(900000);
+  f.frame(376, pic);
+  f.s.handle_line("FLUSH 0 0 0");
+  CHECK_EQ(f.player.ended.size(), size_t(1));
+  f.s.handle_line("STILL 0");
+  f.s.handle_line("TRICKSPEED 1");
+  int restarts = f.player.restarts;
+  f.frame(376 + pic.size(), video_pes(903600));
+  CHECK_EQ(f.player.restarts, restarts + 1);
+  // PAT/PMT (repeated after the flush), then the still picture
+  CHECK(f.player.last_prefix.size() > pic.size());
+  CHECK(std::equal(pic.begin(), pic.end(), f.player.last_prefix.end() - pic.size()));
 }
 
 TEST(session_still_picture_without_flush_ends_when_data_stops)

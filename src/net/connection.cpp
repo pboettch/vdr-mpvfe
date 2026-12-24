@@ -107,6 +107,7 @@ void Connection::start()
   // ARGB OSD with RLE compression; the server then can offer true color
   // OSDs (high color skins) to VDR.
   send_line("INFO ARGBOSD RLE");
+  session_.config_sent();  // the first reply times the round trip
   send_line("CONFIG");
   ctrl_thread_ = std::thread([this] { control_loop(); });
   data_thread_ = std::thread([this] { data_loop(); });

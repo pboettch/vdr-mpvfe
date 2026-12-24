@@ -49,7 +49,11 @@ public:
   uint64_t restart_stream(const std::vector<uint8_t> &prefix) override;
   bool     write(uint64_t gen, const uint8_t *data, size_t len) override;
   void     set_playback(double speed, bool trick, bool iframes, bool iframe_audio) override;
-  void     end_stream(uint64_t gen) override { buffer_.set_eof(gen); }
+  void     end_stream(uint64_t gen) override
+  {
+    load_pending(gen);
+    buffer_.set_eof(gen);
+  }
   void     set_live(bool live) override;
   void     set_volume(int percent) override;
   void     set_audio_delay_ms(int ms) override;
@@ -107,6 +111,16 @@ private:
   int  osd_dump_count_ = 0;
   bool screenshot_done_ = false;
   std::mutex dump_mutex_;          // --stream-dump
+  // A new stream is loaded into mpv only when its first data arrives (or it
+  // ends): until then mpv keeps the last picture of the old one on screen
+  // (keep-open), as xine does over a flush. VDR 2.6's Play at the last cut
+  // mark flushes and sends nothing more: loaded at once, the screen went
+  // black. The session reports no position from the flush on anyway.
+  std::mutex load_mutex_;
+  uint64_t   pending_gen_ = 0;     // 0: loaded
+  std::atomic<bool> want_pause_{false};  // set_playback: speed 0
+  std::string pending_url_, pending_opts_;
+  void load_pending(uint64_t gen);
   FILE      *dump_file_ = nullptr;
   uint64_t   dump_gen_  = 0;
 

@@ -83,6 +83,11 @@ void Session::reset()
     still_          = false;
     push_until_     = {};
     push_hold_until_ = {};
+    last_push_      = {};
+    last_key_       = {};
+    config_sent_at_ = {};
+    rtt_us_         = -1;
+    held_answers_   = 0;
     player_.set_stream_format(false);
     audio_pid_      = -1;
     psi_.clear();
@@ -115,9 +120,11 @@ void Session::discard(uint64_t index)
   restart_locked();
 }
 
-void Session::restart_locked()
+void Session::restart_locked(const std::vector<uint8_t> &prefix)
 {
-  gen_            = player_.restart_stream({});
+  still_data_.clear();
+  still_data_gen_ = 0;
+  gen_            = player_.restart_stream(prefix);
   need_psi_       = true;   // if the new data is TS (decided on arrival)
   stream_started_ = false;  // live TV is TS, old recordings PES: check again
   gen_pts_        = -1;
@@ -134,12 +141,37 @@ void Session::set_passthrough(const std::string &codecs)
 
 std::string Session::stc_push_line(std::chrono::steady_clock::time_point now)
 {
-  bool tight;
+  bool tight, held = false, flushed = false;
   {
     std::lock_guard<std::mutex> lk(mutex_);
-    if (now >= push_until_ || now < push_hold_until_)
+    // a DISCARD, not any new stream (a stream reopened after a still
+    // picture is no flush of the server's)
+    bool flush = stats_.discards != held_discards_;
+    if (held_answers_ > 0 && !flush &&
+        now >= last_key_ + std::chrono::milliseconds(kKeyPushHoldMs)) {
+      held_answers_ = 0;  // no flush within the key hold: they were answered
+    }
+    if (held_answers_ > 0 && (flush || (now >= held_until_ && !held_one_sent_))) {
+      // after the flush each one, else one: a request the server read the
+      // key for (VDR's Empty() asks before it flushes) may be among them,
+      // the others were answered by pushed lines and wait for the flush
+      held_answers_--;
+      held    = true;
+      flushed = flush;
+      held_one_sent_ = held_one_sent_ || !flushed;
+    } else if (held_answers_ > 0 || now >= push_until_ || now < push_hold_until_) {
       return {};
+    }
     tight = tight_;
+  }
+  if (held) {
+    // The flush has arrived: the position after it (before the first new
+    // picture), safe whichever request takes it. Or no flush came in time:
+    // the position now, as the answer would have been.
+    int64_t stc = current_stc(tight);
+    log(2, std::string("held position answer sent ") +
+               (flushed ? "after the flush" : "without a flush") + ": " + std::to_string(stc));
+    return "STC " + std::to_string(stc);
   }
   // never push the old position after a flush: the plugin takes any STC
   // line as the answer to its next request
@@ -149,6 +181,7 @@ std::string Session::stc_push_line(std::chrono::steady_clock::time_point now)
     return {};
   std::lock_guard<std::mutex> lk(mutex_);
   stats_.stc_pushes++;
+  last_push_ = now;
   return "STC " + std::to_string(stc);
 }
 
@@ -166,6 +199,33 @@ void Session::key_sent(std::chrono::steady_clock::time_point now)
 {
   std::lock_guard<std::mutex> lk(mutex_);
   push_hold_until_ = now + std::chrono::milliseconds(kKeyPushHoldMs);
+  last_key_        = now;
+}
+
+void Session::config_sent(std::chrono::steady_clock::time_point now)
+{
+  std::lock_guard<std::mutex> lk(mutex_);
+  config_sent_at_ = now;
+  rtt_us_         = -1;
+}
+
+bool Session::answered_by_push(std::chrono::steady_clock::time_point now) const
+{
+  using std::chrono::microseconds;
+  using std::chrono::milliseconds;
+  if (rtt_us_ < 0 || now >= push_hold_until_)
+    return false;  // round trip unknown, or no key since the last flush
+  // Sent before the server read the key: it arrives within a round trip
+  // of the key; one sent after the server read it (VDR asks for the
+  // position on most keys before it flushes) a few ms of VDR's key handling
+  // later. No threshold separates them always. Holding one too many costs
+  // only time (one held answer goes out without a flush, see
+  // stc_push_line), answering one too many can freeze replay: err on the
+  // long side.
+  if (now - last_key_ >= microseconds(rtt_us_ + std::max(1000, rtt_us_ / 8)))
+    return false;
+  // lines pushed up to the key (every kStcPushMs while pushing)
+  return last_push_ + milliseconds(20) >= last_key_ && last_push_ <= last_key_;
 }
 
 void Session::wait_for_stream_data()
@@ -358,6 +418,14 @@ void Session::apply_trick_speed(int speed, bool backwards)
 void Session::handle_line(const std::string &line)
 {
   log(3, "<- " + line);
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (rtt_us_ < 0 && config_sent_at_ != std::chrono::steady_clock::time_point{}) {
+      rtt_us_ = int(std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - config_sent_at_).count());
+      log(2, "round trip to the server: " + std::to_string(rtt_us_ / 1000.0) + " ms");
+    }
+  }
   int i1 = 0, i2 = 0, i3 = 0;
   int64_t l1 = 0;
   uint64_t u1 = 0;
@@ -383,8 +451,27 @@ void Session::handle_line(const std::string &line)
   } else if (starts_with(line, "GETSTC")) {
     auto now   = std::chrono::steady_clock::now();
     bool tight = note_stc_poll(now);
-    wait_for_stream_data();
-    send_("STC " + std::to_string(current_stc(tight)));
+    bool hold;
+    {
+      std::lock_guard<std::mutex> lk(mutex_);
+      hold = answered_by_push(now);
+      if (hold) {
+        if (held_answers_++ == 0) {
+          held_discards_ = stats_.discards;
+          held_until_ = last_key_ + std::chrono::microseconds(rtt_us_) +
+                        std::chrono::milliseconds(kDeferredAnswerMs);
+          held_one_sent_ = false;
+        }
+        stats_.stc_held++;
+      }
+    }
+    if (hold) {
+      log(2, "position request sent before the key reached the server, already answered "
+             "by a pushed line: the answer waits for the flush");
+    } else {
+      wait_for_stream_data();
+      send_("STC " + std::to_string(current_stc(tight)));
+    }
     {
       std::lock_guard<std::mutex> lk(mutex_);
       tight_      = tight;
@@ -570,9 +657,13 @@ void Session::handle_frame(DataFrame &&f)
     if (!f.payload.empty()) {
       last_data_ = std::chrono::steady_clock::now();
       if (ended_gen_ == gen_) {
-        // tick() ended the stream for lack of data, but more came
-        log(2, "trick play data after the end of the stream: reopening");
-        restart_locked();
+        // the stream was ended to show its last pictures, but more came
+        std::vector<uint8_t> prefix;
+        if (still_data_gen_ == gen_)
+          prefix.swap(still_data_);
+        log(2, std::string("data after the end of the stream: reopening") +
+                   (prefix.empty() ? "" : " with the still picture before it"));
+        restart_locked(prefix);
       }
     }
     if (!stream_started_ && !f.payload.empty()) {
@@ -640,6 +731,19 @@ void Session::handle_frame(DataFrame &&f)
       }
     }
     gen = gen_;
+    if (still_ && !f.payload.empty()) {
+      if (still_data_gen_ != gen_) {
+        still_data_.clear();
+        still_data_gen_ = gen_;
+      }
+      if (still_data_.size() + psi.size() + f.payload.size() <= kMaxStillData) {
+        still_data_.insert(still_data_.end(), psi.begin(), psi.end());
+        still_data_.insert(still_data_.end(), f.payload.begin(), f.payload.end());
+      } else {
+        still_data_gen_ = 0;  // too big for a still picture: keep nothing
+        still_data_.clear();
+      }
+    }
   }
   if (!psi.empty())
     player_.write(gen, psi.data(), psi.size());
@@ -650,14 +754,23 @@ void Session::handle_frame(DataFrame &&f)
 
 void Session::tick(std::chrono::steady_clock::time_point now)
 {
+  // Paused with nothing of the stream shown: VDR 2.8 at the last cut mark
+  // (Play from the still there reports the mark, VDR pauses and then sends
+  // the mark's frames). A paused decoder holds them back (B-frame reorder)
+  // and the screen stays black.
+  bool nothing_shown = player_.stc() < 0;
   std::lock_guard<std::mutex> lk(mutex_);
-  if (!(retime_.active() || still_) || !stream_started_ || ended_gen_ == gen_)
+  bool paused_unshown = paused_ && nothing_shown && !live_;
+  if (!(retime_.active() || still_ || paused_unshown) || !stream_started_ ||
+      ended_gen_ == gen_)
     return;
   if (now - last_data_ < std::chrono::milliseconds(kTrickIdleMs))
     return;
   ended_gen_ = gen_;
-  log(2, std::string("no ") + (still_ ? "still picture" : "trick play") + " data for " +
-             std::to_string(kTrickIdleMs) + " ms: ending the stream to show the last pictures");
+  log(2, std::string("no ") +
+             (still_ ? "still picture" : retime_.active() ? "trick play" : "more") +
+             " data for " + std::to_string(kTrickIdleMs) +
+             " ms: ending the stream to show the last pictures");
   player_.end_stream(gen_);
 }
 

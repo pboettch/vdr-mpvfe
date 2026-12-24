@@ -12,6 +12,10 @@
 #include <sstream>
 #include <thread>
 
+#ifdef __GLIBC__
+#  include <malloc.h>
+#endif
+
 namespace vdrfe {
 
 namespace {
@@ -226,6 +230,7 @@ void MpvPlayer::run()
   auto start = std::chrono::steady_clock::now();
   auto next_tick = start;
   auto next_status = start;
+  auto next_memory = start;
   std::thread keys_thread;
   if (!opts_.script_keys.empty())
     keys_thread = std::thread([this] { run_script_keys(); });
@@ -290,6 +295,15 @@ void MpvPlayer::run()
       next_status = now + std::chrono::seconds(1);
       log_status();
     }
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 33)
+    if (opts_.verbose >= 1 && now >= next_memory) {
+      // allocated vs held by malloc: tells a leak from fragmentation
+      next_memory = now + std::chrono::seconds(60);
+      struct mallinfo2 mi = mallinfo2();
+      log(2, "memory: heap in use " + std::to_string((mi.uordblks + mi.hblkhd) >> 10) +
+                 " KiB of " + std::to_string((mi.arena + mi.hblkhd) >> 10) + " KiB");
+    }
+#endif
     if (!opts_.screenshot.empty() && !screenshot_done_ &&
         std::chrono::duration<double>(now - start).count() > opts_.screenshot_at) {
       screenshot_done_ = true;
@@ -359,18 +373,39 @@ uint64_t MpvPlayer::restart_stream(const std::vector<uint8_t> &prefix)
     fopts += "demuxer-lavf-analyzeduration=0.05,vd-lavc-threads=1,hwdec=no,"
             "cache-pause=no,vd-lavc-o=%" + std::to_string(lavc.size()) + "%" + lavc;
   }
-  // mpv 0.38 added an index argument before the options
-  const char *cmd[] = {"loadfile", url.c_str(), "replace", "-1", fopts.c_str(), nullptr};
-  const char *old[] = {"loadfile", url.c_str(), "replace", fopts.c_str(), nullptr};
-  if (mpv_)
-    mpv_command_async(mpv_, 0, loadfile_index_ ? cmd : old);
+  {
+    std::lock_guard<std::mutex> lk(load_mutex_);
+    pending_gen_  = gen;
+    pending_url_  = url;
+    pending_opts_ = fopts;
+  }
   log(2, "stream restart (generation " + std::to_string(gen) + ")");
   return gen;
+}
+
+void MpvPlayer::load_pending(uint64_t gen)
+{
+  std::lock_guard<std::mutex> lk(load_mutex_);
+  if (pending_gen_ == 0 || gen != pending_gen_)
+    return;
+  pending_gen_ = 0;
+  // mpv 0.38 added an index argument before the options
+  const char *cmd[] = {"loadfile", pending_url_.c_str(), "replace", "-1",
+                       pending_opts_.c_str(), nullptr};
+  const char *old[] = {"loadfile", pending_url_.c_str(), "replace", pending_opts_.c_str(),
+                       nullptr};
+  if (mpv_) {
+    mpv_command_async(mpv_, 0, loadfile_index_ ? cmd : old);
+    // keep-open paused mpv at the end of the old stream
+    set_flag("pause", want_pause_);
+  }
 }
 
 bool MpvPlayer::write(uint64_t gen, const uint8_t *data, size_t len)
 {
   bytes_in_ += len;
+  if (len)
+    load_pending(gen);
   if (!opts_.stream_dump.empty()) {
     std::lock_guard<std::mutex> lk(dump_mutex_);
     if (dump_file_ && gen == dump_gen_)
@@ -419,6 +454,7 @@ void MpvPlayer::set_playback(double speed, bool trick, bool iframes, bool iframe
       mpv_wakeup(mpv_);
     }
   }
+  want_pause_ = speed <= 0;
   if (speed <= 0) {
     set_flag("pause", true);
   } else {

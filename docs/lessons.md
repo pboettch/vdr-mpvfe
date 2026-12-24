@@ -80,6 +80,37 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   shows as the still picture. `FindIndex`/`FindFrameNumber` only know frames sent since the
   flush, so a position before all of them still maps to the first one (resume, progress,
   jumps).
+- **Play from a still flushes only without IBP trick speed** (VDR 2.8.4 `cDvbPlayer::Play`:
+  `Empty()` unless `DeviceHasIBPTrickSpeed()`; xineliboutput answers with its `ibp_trickspeed`
+  setting, on by default, so the container's stock setup does not flush; the mpvfe plugin
+  does). Without the flush, Play at the last mark (container, VDR 2.8.4, xineliboutput,
+  2026-12-23) reads on after the still frame, asks for the position at once, gets the
+  still's (the mark: correct, as nothing was flushed), pauses, and then sends the frames
+  after the mark's I-frame. The client had ended the still's stream to show it, so they
+  opened a new stream: B-frames without their I-frame, and a paused decoder that holds
+  pictures back for reordering, so the screen stayed black. Now the client keeps what it
+  handed the player for a still picture and starts a stream reopened after it with that
+  data (`Session::still_data_`), and when paused with nothing of the stream shown it ends
+  the stream after 500 ms of no data (`Session::tick`). Both were needed: either alone
+  left `last_mark_hd` black.
+- **VDR 2.6 flushes on Play at the last mark and then sends nothing** (2.6.9, "Pause at
+  last mark", mpvfe plugin, 2026-12-23): DISCARD, STILL 0, no data, no position request,
+  as VDR is already at the mark and stops reading there. xine keeps the last picture on
+  screen over a flush; mpv showed black from the `loadfile` of the new stream on. The
+  client now loads a new stream into mpv only when its first data arrives (or it is
+  ended as a still picture); until then `keep-open` keeps the old picture, and `pause` is
+  set again on loading (keep-open paused mpv at the end of the old stream). The session
+  reports no position from the flush on, whatever is on screen.
+- **xineliboutput skips and jumps from the frame VDR takes as shown**, which the
+  1024-frame limit above puts ahead of the picture: key 3 while paused moved the SD picture
+  60 s instead of 7, Yellow 32-34 s instead of 30 (container, both VDR versions). The mpvfe
+  plugin's CLOCK has no such offset.
+- **Old PES recordings for tests** (`testbench/vdr/ts2pes.py`): VDR 2.x still plays the
+  format of VDR before 1.7 (`001.vdr` with PES packets, `index.vdr` with 8 byte entries:
+  offset, frame type 1/2/3, file number, reserved; `info.vdr`, `marks.vdr`; directory name
+  `YYYY-MM-DD.HH.MM.PP.LL.rec`). `vdr --genindex` handles TS only, so the script writes
+  the index itself: one PES packet per frame from the TS recording, split where the
+  length field overflows.
 - **The data connection runs 25-40 ms behind the control connection** (LAN, measured: the
   in-band DISCARD came 37-40 ms after the control one). A GETSTC right after a flush usually
   comes before the new data. The first GETSTC of a stream waits up to 150 ms for it
@@ -340,6 +371,21 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   follows the picture (or after 0.5 s without data); mpv shows the first of the three
   copies and drops the others ("Invalid video timestamp", same PTS).
 
+- **glibc's malloc arenas made the client grow with zapping** (container soak, VDR 2.6,
+  2026-12-23): glibc gives allocating threads their own arena, up to 8 per core, and mpv
+  starts new demuxer and decoder threads for every stream. Memory freed in one arena was
+  not reused by the next stream's threads: two clients grew by 112 MB in 30 min of channel
+  switches, replay and trick play (17 rounds), about 10 MB per round. LeakSanitizer found
+  nothing at exit. The client now sets `M_ARENA_MAX` to 2 at startup (unless
+  `MALLOC_ARENA_MAX` is set): 23 MB in the same 30 min, 14-19 MB on VDR 2.8 and flat for
+  the last half. One arena gave about the same. `-v` logs the heap in use against what
+  malloc holds every 60 s (`memory: heap in use`). A stream that makes no sense (SD and
+  HD packets interleaved on the same PIDs, as the iptv bench sent after the PC resumed
+  from suspend) costs more: the heap levelled off at 112-117 MB, RSS rose from 249 to
+  272 MB in 4 min, slower each minute (mock, 2026-12-24). The demuxer held nothing
+  (cache 0 s): decoder state. The soak allows 40 MB after its first round; a PC that
+  suspends during it spoils the run (the iptv senders catch up at full speed).
+
 ## Window and desktop
 
 - **mpv keeps the cursor visible over an input section's mouse area**: a section enabled by
@@ -420,14 +466,26 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   for the position like VDR's progress display. A mock that started trick play at its send
   position made a correct client fail; a mock that stopped sending at the first frame made a
   fix pass that never triggered on the real VDR.
-- **A progress poll in flight at a key still leaks an old position** (xineliboutput, slow
-  link, open, 2026-12-21): the progress display's GETSTC is answered by an unasked push,
-  the client's own answer to it leaves after the key and reaches VDR after the flush, where
-  VDR 2.8's last mark polling takes it and pauses at the old picture. About 1 run in 4 of
-  `mark jump (slow link)`. Suppressing answers during the key hold is no fix: VDR asks after
-  the key to pick where to continue (Empty, trick play) and needs that answer. CLOCK has no
-  such race. VDR runs key handling and the progress display in its main thread, one after
-  the other; the mock does the same (`MockVdr.main`).
+- **A progress poll in flight at a key leaked an old position** (xineliboutput, slow link,
+  fixed 2026-12-23): the progress display's GETSTC was answered by a pushed line, the
+  client's own answer to it left after the key and reached VDR after the flush, where VDR
+  2.8's last mark polling took it and paused at the old picture (about 1 run in 4 of
+  `mark jump (slow link)`). xineliboutput takes any `STC` line that arrives after its
+  request (`cStcFuture`: `Reset()`, then the first `Set()`), and on a timeout (300 ms) VDR
+  gets -1, so answers cannot simply be dropped. The client now times the round trip (CONFIG
+  to the first reply) and holds the answer to a request that arrives within a round trip of
+  a key while lines were pushed up to it: it goes out after the flush with the position
+  after it (`Session::answered_by_push`). A request VDR sends after reading the key (Empty()
+  asks before flushing) arrives only VDR's key handling, a few ms, later: in the mock both
+  kinds came 36-41 ms after a key with a 40.7 ms round trip, so no threshold separates them.
+  Answering one too many can freeze replay, holding one too many costs time: the threshold
+  is a bit above the round trip, and one held answer goes out without a flush a round trip
+  plus 100 ms after the key. 30 of 30 runs passed (3 of 12 failed before); the mark jump
+  over the slow link now waits about 100 ms longer. Only a DISCARD counts as the flush: a
+  stream the client reopens itself (after a still picture) releases nothing, and held
+  answers are dropped 1 s after the key if no flush came. CLOCK has no such race. VDR runs key
+  handling and the progress display in its main thread, one after the other; the mock does
+  the same (`MockVdr.main`).
 - **The mock speaks both servers**: `--ext` makes it the mpvfe plugin for the position
   (CLOCK reports, answers from them, no GETSTC). The checks were seen to fail with
   `--no-server-ext` and with a client that kept generation 0 after a flush (no current
@@ -477,6 +535,22 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
 - **The progress check needs the recording's true start PTS** (ffprobe `start_time`): "first
   status position minus the start offset" was 1.1 s off, as replay starts at the I-frame
   before the requested time.
+
+- **The iptv plugin delivers the old channel for up to 2 s after a switch** (container,
+  VDR 2.6, `livetv.sh`, 60 switches between the SD and HD channel every 3 s): the new
+  channel's PAT/PMT came first, then the old channel's video under it (the H.264 decoder got
+  MPEG-2 and the reverse), then VDR flushed again and the right data followed. A sender of
+  the other channel that survived its switch caused most of it (13 of 78 streams, 6 after
+  `livetv.sh` always stops it); the rest is about 88 KB left over in the UDP path, once
+  1.9 s. Bench only: a DVB tuner does not deliver the old transponder. mpv then logs errors
+  ("Cannot seek in this stream" at the end of a stream without a decodable picture), so the
+  soak counts mpv's errors but fails only on the client's own.
+
+- **Run one container bench at a time**: with the 2.6 and 2.8 benches in parallel (20 cores),
+  `mixed_live` failed on both versions and plugins, its HD picture at 73 % of real time
+  (vdr-mpvfe and vdr-fbfe decoding in software in each container); alone they pass. The
+  client's CPU time is the same with 2 malloc arenas as with glibc's default (6.2-6.6 s of
+  user time per 30 s of HD, mock).
 
 ## Debugging techniques that worked
 
