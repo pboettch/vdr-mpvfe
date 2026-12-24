@@ -11,13 +11,14 @@
 
 #include <vdr/plugin.h>
 
+#include <arpa/inet.h>
 #include <getopt.h>
 
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 
-static const char *VERSION = "0.1.0";
+static const char *VERSION = MPVFE_VERSION;  // ../VERSION, see Makefile
 static const char *DESCRIPTION = "Output device for remote frontends";
 
 class cPluginMpvfe : public cPlugin {
@@ -48,6 +49,10 @@ const char *cPluginMpvfe::CommandLineHelp()
          "  -p MS, --pace=MS     read ahead at most MS of playing time for clients\n"
          "                       that report their position (default 3000, 0: off)\n"
          "  --primary            make this the primary device at startup\n"
+         "  --clock-client=ADDR[,ADDR...]\n"
+         "                       clients at these IPv4 addresses provide the replay\n"
+         "                       position when connected (default: the first client\n"
+         "                       that reports it)\n"
          "  --no-discovery       do not answer LAN discovery broadcasts\n"
          "  --allowed-hosts=FILE hosts allowed to connect (default:\n"
          "                       <config>/plugins/mpvfe/allowed_hosts.conf,\n"
@@ -63,6 +68,7 @@ bool cPluginMpvfe::ProcessArgs(int argc, char *argv[])
       {"primary", no_argument, nullptr, 'P'},
       {"no-discovery", no_argument, nullptr, 'D'},
       {"allowed-hosts", required_argument, nullptr, 'A'},
+      {"clock-client", required_argument, nullptr, 'C'},
       // xineliboutput's options, so a command line can be switched over.
       {"local", required_argument, nullptr, 'l'},
       {nullptr, 0, nullptr, 0}};
@@ -102,6 +108,24 @@ bool cPluginMpvfe::ProcessArgs(int argc, char *argv[])
     case 'A':
       cfg_.allowed_hosts = optarg;
       break;
+    case 'C': {
+      std::string list = optarg;
+      size_t start = 0;
+      while (start <= list.size()) {
+        size_t end = list.find(',', start);
+        if (end == std::string::npos)
+          end = list.size();
+        std::string a = list.substr(start, end - start);
+        in_addr ia{};
+        if (inet_pton(AF_INET, a.c_str(), &ia) != 1) {
+          esyslog("mpvfe: invalid address '%s' in --clock-client", a.c_str());
+          return false;
+        }
+        cfg_.clock_hosts.push_back(ia.s_addr);
+        start = end + 1;
+      }
+      break;
+    }
     case 'l':
       break;  // no local output in this plugin
     default:

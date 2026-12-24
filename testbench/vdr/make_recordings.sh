@@ -5,6 +5,7 @@
 # container, needs ffmpeg and vdr):
 #   SD   720x576 interlaced MPEG-2 + MP2, 25 fps, GOP 12 (like DVB SD)
 #   HD   1280x720 H.264 + MP2, 50 fps, open GOP with B-frames
+#   PES  the SD recording as VDR before 1.7 wrote it (ts2pes.py)
 #   Radio  MP2 only, 192 kbit/s, 20 minutes: 28 MB, more than the plugin
 #        queues and the client buffer hold (flow control without video)
 # Each shows its running time in the picture, has cutting marks (a cut
@@ -55,6 +56,13 @@ EOF
 SRC="smptebars=size=720x576:rate=25,setfield=tff"
 mkrec SD 25 "1 03 deu 4:3" \
   -c:v mpeg2video -flags +ilme+ildct -g 12 -bf 2 -b:v 3M -maxrate 3M -bufsize 1835k
+
+# PES: the SD recording in the format of VDR before 1.7 (001.vdr, index.vdr,
+# directory name with priority and lifetime); --genindex only handles TS
+pes="$video/PES/2006-01-01.20.00.50.99.rec"
+rm -rf "${video:?}/PES"
+python3 -I "$(dirname "$0")/ts2pes.py" "$video/SD/2026-01-01.20.00.1-0.rec" "$pes"
+sed -i 's/^T SD$/T PES/' "$pes/info.vdr"
 
 SRC="testsrc2=size=1280x720:rate=50"
 mkrec HD 50 "5 0B deu 16:9" \

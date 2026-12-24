@@ -9,7 +9,11 @@
 
 PLUGIN = mpvfe
 
-VERSION = $(shell grep 'static const char \*VERSION *=' $(PLUGIN).cpp | awk '{ print $$6 }' | sed -e 's/[";]//g')
+# The version lives in ../VERSION (also read by CMake); builds from git
+# name the commit too in the version VDR logs and shows.
+VERSION = $(shell cat ../VERSION)
+GITVERSION = $(shell git describe --tags --always --dirty 2>/dev/null)
+FULLVERSION = $(VERSION)$(if $(filter-out v$(VERSION),$(GITVERSION)), ($(GITVERSION)))
 
 PKG_CONFIG ?= pkg-config
 PKGCFG = $(if $(VDRDIR),$(shell $(PKG_CONFIG) --variable=$(1) $(VDRDIR)/vdr.pc),$(shell PKG_CONFIG_PATH="$$PKG_CONFIG_PATH:../../.." $(PKG_CONFIG) --variable=$(1) vdr))
@@ -28,7 +32,7 @@ BUILDDIR ?= build
 
 CORE = ../src/core
 INCLUDES += -I$(CORE)
-DEFINES += -DPLUGIN_NAME_I18N='"$(PLUGIN)"' -DMPVFE_VERSION='"$(VERSION)"'
+DEFINES += -DPLUGIN_NAME_I18N='"$(PLUGIN)"' -DMPVFE_VERSION='"$(FULLVERSION)"' -DMPVFE_RELEASE='"$(VERSION)"'
 CXXFLAGS += -std=gnu++17 -Wall -Wextra -Wno-unused-parameter
 
 SRCS = mpvfe.cpp device.cpp server.cpp osd.cpp clock.cpp

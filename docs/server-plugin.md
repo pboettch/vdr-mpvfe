@@ -219,10 +219,12 @@ the one configured as primary, else the first connected that has shown a
 picture. The others are fed the same stream and are paced, but their
 positions do not decide what VDR does. This removes the "first answer
 wins" behaviour (a frontend on the VDR machine itself shifting resume
-points). Implemented: the first ready CLOCK client; it also gets
-`MASTER 1` (without a CLOCK client the first ready client does), so xine
-frontends play replay on a fixed clock as with xineliboutput. A
-configurable primary is still to do.
+points). Implemented: the first ready CLOCK client from an address given
+with `--clock-client`, else the first ready CLOCK client (bench check
+`clock_client`; clients are told apart by address only: the protocol
+carries no names). It also gets `MASTER 1` (without a CLOCK client the
+first ready client does), so xine frontends play replay on a fixed clock
+as with xineliboutput.
 
 ## Client side (vdr-mpvfe)
 
@@ -251,9 +253,11 @@ configurable primary is still to do.
   from the iptv plugin (`testbench/vdr/livetv.sh` loops the SD and HD
   recordings in real time over UDP): channel switches and a client
   joining a running channel (it covers the 2.8 PAT/PMT loss, a known
-  failure of xineliboutput: first picture after 4.4 s). Still to add:
-  jumps, still pictures, pause at the last mark, an old PES recording,
-  the slow-link proxy.
+  failure of xineliboutput: first picture after 4.4 s). Also: key 9 to
+  the last mark and Play there ("Pause at last mark"), a skip while
+  paused (still picture), a jump in replay, the SD recording converted
+  to the PES format of VDR before 1.7 (`testbench/vdr/ts2pes.py`), and
+  `soak`. Still to add: the slow-link proxy.
 * **Compatibility**: vdr-fbfe (xineliboutput's frontend, headless with
   `--video=none`; the protocol code of vdr-sxfe) alone in a replay (VDR's
   resume point from its position) and next to vdr-mpvfe in live TV and
@@ -277,9 +281,9 @@ this repository; the real-VDR test bench comes first and is in place.
 1. **Replay core with CLOCK and PACE**: device, stream to clients, keys,
    OSD; measured with the real-VDR test bench against xineliboutput.
    Done (above); `VDRFE_PLUGIN=mpvfe testbench/vdr/run.sh 2.8` runs the
-   checks against it. Live TV, several clients and xine frontends
-   (vdr-fbfe for vdr-sxfe) checked since. Not yet checked: still pictures
-   and cutting marks, the last mark, PES recordings.
+   checks against it. Checked since: live TV, several clients, xine
+   frontends (vdr-fbfe for vdr-sxfe), cutting marks and the last mark,
+   still pictures, jumps, PES recordings, 30 min soak.
 2. **GEN, primary client, `DrainDevice`**, live TV (PAT/PMT kept).
 3. **Report the two 2.8 issues to VDR** independently.
 

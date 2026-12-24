@@ -54,6 +54,12 @@ KNOWN_BY_PLUGIN = {"xineliboutput": {
                        "drops them on the channel switch: the client waits for the next "
                        "ones (docs/lessons.md)",
     "mixed_live@2.8": "as live_switch@2.8",
+    "pes_progress": "as progress_sd (the same recording as PES)",
+    "pes_fastfwd": "as fastfwd_sd (the same recording as PES)",
+    "clock_client": "xineliboutput has no --clock-client: the first answer wins",
+    "still_skip_sd": "as progress_sd: VDR skips from the frame it takes as shown, far ahead",
+    "still_skip_hd": "as progress_hd: VDR skips from the frame it takes as shown, ahead",
+    "jump_hd": "as progress_hd: VDR jumps from the frame it takes as shown, ahead",
     "osd_reconnect": "a true color OSD is re-sent only where VDR marked it dirty, usually "
                      "nowhere: the client connecting later misses the menu (docs/lessons.md)",
 }, "mpvfe": {}}
@@ -148,9 +154,12 @@ def progress_fraction(path):
 
 def start_pts(work, rec):
     """PTS (seconds) of the first video frame of a generated recording."""
-    ts = glob.glob(os.path.join(work, "video", rec, "*.rec", "00001.ts"))[0]
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                          "stream=start_time", "-of", "csv=p=0", ts],
+    ts = glob.glob(os.path.join(work, "video", rec, "*.rec", "00001.ts"))
+    pes = glob.glob(os.path.join(work, "video", rec, "*.rec", "001.vdr"))
+    fmt = ["-f", "mpeg"] if pes else []  # PES recording (VDR < 1.7)
+    out = subprocess.run(["ffprobe", "-v", "error"] + fmt + ["-select_streams", "v:0",
+                          "-show_entries", "stream=start_time", "-of", "csv=p=0",
+                          (ts or pes)[0]],
                          capture_output=True, text=True).stdout
     return float(out.replace(",", " ").split()[0])
 
@@ -449,6 +458,288 @@ def check_resume(client, work, rec, check, key, start, fbfe=False):
        % (resumed - shown, ", vdr-fbfe connected too" if fbfe else ""))
 
 
+def key_times(log):
+    """{key name: [epoch seconds]} of the keys the client sent."""
+    out = {}
+    for t, k in log_time(log, r"key (\S+) -> "):
+        out.setdefault(k.group(1), []).append(t)
+    return out
+
+
+def positions_between(log, t0, t1, pts0):
+    """Recording time of the picture shown (status lines) between t0 and t1."""
+    return [p - pts0 for t, p in status_positions(log, since=t0) if t <= t1]
+
+
+def check_last_mark(client, work, rec, check):
+    """Cutting marks ("Pause at last mark" on): replay from 0:01:10, key 9
+    jumps to the last mark (1:40) and shows a still picture there ("Pause
+    on mark jump"); Play then pauses at the mark again (VDR 2.8: once the
+    frontend reports the mark's frame; 2.6: once the buffer is empty) with
+    the picture of the mark on screen, not black (vdr-portal.de thread
+    137622: VDR 2.8 took the still picture's position as "mark reached"
+    before anything was shown)."""
+    n = recordings()[rec]
+    p, log, osd = run_client(client, work, check, "sleep:6000,9,sleep:4000,PLAY,sleep:6000", 18)
+    time.sleep(2)
+    svdrp.command(["PLAY %d 0:01:10" % n])
+    p.wait()
+    svdrp.command(["HITK Stop"])
+    keys = key_times(log)
+    if "9" not in keys or "PLAY" not in keys:
+        return fail(check, "keys not sent: %s" % sorted(keys))
+    pts0, mark = start_pts(work, rec), 100.0
+    still = positions_between(log, keys["9"][0] + 1.5, keys["PLAY"][0], pts0)
+    if not still or any(abs(s - mark) > 0.7 for s in still):
+        return fail(check, "after key 9 the still picture is not the last mark (%.0f s): %s"
+                    % (mark, ["%.2f" % s for s in still]))
+    after = positions_between(log, keys["PLAY"][0] + 2.0, time.time(), pts0)
+    if len(after) < 2:
+        return fail(check, "after Play at the last mark no picture is shown")
+    if any(abs(s - mark) > 0.7 for s in after):
+        return fail(check, "after Play at the last mark the picture is not at the mark: %s"
+                    % ["%.2f" % s for s in after])
+    ok(check, "still picture at the last mark (%+.2f s), Play paused there with the picture "
+       "shown (%+.2f s)" % (still[-1] - mark, after[-1] - mark))
+
+
+def check_still_skip(client, work, rec, check):
+    """Still pictures: replay from 0:00:20, Pause, key 3 (skip forward 7 s,
+    AdaptiveSkipInitial) shows a still picture 7 s later (VDR's Goto with
+    Still), Play resumes from it in real time."""
+    n = recordings()[rec]
+    p, log, osd = run_client(client, work, check,
+                             "sleep:6000,PAUSE,sleep:2500,3,sleep:3000,PLAY,sleep:6000", 19)
+    time.sleep(2)
+    svdrp.command(["PLAY %d 0:00:20" % n])
+    p.wait()
+    svdrp.command(["HITK Stop"])
+    keys = key_times(log)
+    if not all(k in keys for k in ("PAUSE", "3", "PLAY")):
+        return fail(check, "keys not sent: %s" % sorted(keys))
+    pts0 = start_pts(work, rec)
+    paused = positions_between(log, keys["PAUSE"][0] + 1.0, keys["3"][0], pts0)
+    still = positions_between(log, keys["3"][0] + 1.5, keys["PLAY"][0], pts0)
+    if not paused or not still:
+        return fail(check, "no picture while paused (%s) or after key 3 (%s)" % (paused, still))
+    if max(still) - min(still) > 0.1:
+        return fail(check, "the still picture moves: %s" % ["%.2f" % s for s in still])
+    if abs(still[-1] - paused[-1] - 7.0) > 1.0:
+        return fail(check, "key 3 moved the picture %+.1f s, not 7 s" % (still[-1] - paused[-1]))
+    after = status_positions(log, since=keys["PLAY"][0] + 1.5)
+    if len(after) < 3:
+        return fail(check, "no picture after Play")
+    moved, took = after[-1][1] - after[0][1], after[-1][0] - after[0][0]
+    resumed = after[0][1] - pts0 - (after[0][0] - keys["PLAY"][0])
+    if abs(moved - took) > 1.0:
+        return fail(check, "after Play the picture moved %.1f s in %.1f s" % (moved, took))
+    if abs(resumed - still[-1]) > 1.5:
+        return fail(check, "Play resumed %+.1f s from the still picture" % (resumed - still[-1]))
+    ok(check, "still picture %+.1f s after the paused one, Play resumed %+.1f s from it"
+       % (still[-1] - paused[-1], resumed - still[-1]))
+
+
+def check_jump(client, work, rec, check):
+    """A jump in replay: from 0:00:20, Yellow (SkipSeconds 30) moves the
+    picture 30 s on, then it plays in real time."""
+    n = recordings()[rec]
+    p, log, osd = run_client(client, work, check, "sleep:6000,F3,sleep:7000", 14)
+    time.sleep(2)
+    svdrp.command(["PLAY %d 0:00:20" % n])
+    p.wait()
+    svdrp.command(["HITK Stop"])
+    keys = key_times(log)
+    if "F3" not in keys:
+        return fail(check, "key not sent: %s" % sorted(keys))
+    t_key = keys["F3"][0]
+    before = status_positions(log, since=t_key - 3.0)
+    before = [(t, p) for t, p in before if t < t_key]
+    after = status_positions(log, since=t_key + 2.0)
+    if not before or len(after) < 3:
+        return fail(check, "no picture before (%s) or after (%s) the jump" % (before, after))
+    at_key = before[-1][1] + (t_key - before[-1][0])
+    jumped = after[0][1] - (after[0][0] - t_key) - at_key
+    moved, took = after[-1][1] - after[0][1], after[-1][0] - after[0][0]
+    if abs(jumped - 30.0) > 1.5:
+        return fail(check, "the jump moved the picture %+.1f s, not 30 s" % jumped)
+    if abs(moved - took) > 1.0:
+        return fail(check, "after the jump the picture moved %.1f s in %.1f s" % (moved, took))
+    ok(check, "jumped %+.1f s, then in real time" % jumped)
+
+
+def own_address():
+    """The container's address on its network (not loopback)."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 9))  # no packet is sent
+        return s.getsockname()[0]
+    finally:
+        s.close()
+
+
+def clock_client_id(stat):
+    """(clock client id, {client id: address}) from mpvfe's STAT."""
+    (code, lines), = svdrp.command(["PLUG mpvfe STAT"])
+    clock = None
+    clients = {}
+    for l in lines:
+        m = re.search(r"clock client (-?\d+)", l)
+        if m:
+            clock = int(m.group(1))
+        m = re.match(r"client (\d+) (\S+) ready", l)
+        if m:
+            clients[int(m.group(1))] = m.group(2)
+    return clock, clients
+
+
+def check_clock_client(client, work):
+    """--clock-client: with two vdr-mpvfe clients, the one from the listed
+    address provides the position even when it connects second; when it
+    leaves, the other one does."""
+    check = "clock_client"
+    if PLUGIN != "mpvfe":
+        return fail(check, "no --clock-client in this plugin")
+    ip = os.environ["VDRFE_TEST_ADDR"]
+    a = subprocess.Popen([client, "127.0.0.1", "--vo=null", "--ao=null", "--no-reconnect",
+                          "--exit-after", "14"], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.STDOUT)
+    time.sleep(3)
+    first = clock_client_id(None)
+    b = subprocess.Popen([client, ip, "--vo=null", "--ao=null", "--no-reconnect",
+                          "--exit-after", "5"], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.STDOUT)
+    time.sleep(3)
+    both = clock_client_id(None)
+    b.wait()
+    time.sleep(1)
+    after = clock_client_id(None)
+    a.wait()
+    by_addr = {v: k for k, v in both[1].items()}
+    if first[0] is None or first[1].get(first[0]) != "127.0.0.1":
+        return fail(check, "with one client the clock is not from it: %s" % (first,))
+    if ip not in by_addr or both[0] != by_addr[ip]:
+        return fail(check, "the client from %s does not provide the clock: %s" % (ip, both))
+    if after[0] != first[0]:
+        return fail(check, "after it left the clock did not go back: %s" % (after,))
+    ok(check, "the clock moved to the client from %s and back" % ip)
+
+
+def rss_kb(pid):
+    """Resident memory of a process in kB, or None."""
+    try:
+        for l in open("/proc/%d/status" % pid):
+            if l.startswith("VmRSS:"):
+                return int(l.split()[1])
+    except OSError:
+        return None
+
+
+def largest_mappings(pid, n=8):
+    """The n largest resident mappings of a process, from smaps."""
+    maps, cur = [], None
+    try:
+        for l in open("/proc/%d/smaps" % pid):
+            f = l.split()
+            if re.match(r"^[0-9a-f]+-[0-9a-f]+ ", l):
+                cur = [0, " ".join(f[5:]) or "[anon]", f[0]]
+                maps.append(cur)
+            elif f[0] == "Rss:" and cur:
+                cur[0] = int(f[1])
+    except OSError:
+        return ""
+    maps.sort(reverse=True)
+    return "\n".join("  %8d %s %s" % tuple(m) for m in maps[:n]) + \
+        "\n  %d mappings, %d kB resident" % (len(maps), sum(m[0] for m in maps))
+
+
+SOAK_STEPS = [  # SVDRP commands, run in a loop
+    ["CHAN 2"], ["CHAN 3"], ["HITK Menu"], ["HITK Down"], ["HITK Back"], ["CHAN 2"],
+    ["PLAY {HD} 0:00:30"], ["HITK Pause"], ["HITK Play"], ["HITK FastFwd"], ["HITK Play"],
+    ["HITK FastRew"], ["HITK Play"], ["HITK Yellow"], ["HITK Green"], ["HITK Stop"],
+    ["PLAY {SD} 0:01:10"], ["HITK 9"], ["HITK Play"], ["HITK Stop"],
+    ["PLAY {PES} 0:00:20"], ["HITK FastFwd"], ["HITK Play"], ["HITK Stop"], ["CHAN 3"],
+]
+
+
+def check_soak(client, work):
+    """Soak: VDRFE_SOAK_MIN minutes (default 10) of channel switches, menus,
+    replay, trick play, jumps and marks, one step every 4 s, with two
+    vdr-mpvfe clients. Both stay connected, the plugin drops nothing, VDR's
+    and the clients' memory grow by at most 40 MB after the first round
+    (glibc's arenas, docs/lessons.md: 14-27 MB in 8-30 min, 61-112 MB
+    before), and neither VDR nor the clients log errors of their own. Not
+    part of the default run; the machine must not suspend meanwhile."""
+    check = "soak"
+    minutes = float(os.environ.get("VDRFE_SOAK_MIN", "10"))
+    secs = int(minutes * 60)
+    recs = recordings()
+    vdr_pid = int(open(os.path.join(work, "vdr", "vdr.pid")).read())
+    logs = [os.path.join(work, "soak-%d.log" % i) for i in (1, 2)]
+    clients = [subprocess.Popen([client, "127.0.0.1", "-v", "--vo=null", "--ao=null",
+                                 "--no-reconnect", "--exit-after", str(secs + 30)],
+                                stdout=open(l, "w"), stderr=subprocess.STDOUT) for l in logs]
+    time.sleep(3)
+    t_end = time.time() + secs
+    mem = {}
+    rounds = 0
+    steps = open(os.path.join(work, "soak-steps.log"), "w")  # to match the client logs
+    while time.time() < t_end:
+        for step in SOAK_STEPS:
+            if time.time() >= t_end:
+                break
+            cmds = [c.format(**recs) for c in step]
+            steps.write("%s %s\n" % (time.strftime("%H:%M:%S"), " ".join(cmds)))
+            steps.flush()
+            svdrp.command(cmds)
+            time.sleep(4)
+        rounds += 1
+        sample = [rss_kb(vdr_pid)] + [rss_kb(c.pid) for c in clients]
+        mem.setdefault("first", sample)
+        mem["last"] = sample
+        print("soak round %d: memory (kB) VDR %s, clients %s / %s" % (rounds, *sample),
+              flush=True)
+    svdrp.command(["HITK Stop"])
+    for c in clients:
+        print("soak: largest mappings of client pid %d (kB):" % c.pid)
+        print(largest_mappings(c.pid))
+    stat = plugin_stat()
+    alive = [c.poll() is None for c in clients]
+    for c in clients:
+        c.wait()
+    if not all(alive):
+        return fail(check, "a client ended early (exit codes %s)" % [c.returncode for c in clients])
+    if any(c.returncode for c in clients):
+        return fail(check, "client exit codes %s" % [c.returncode for c in clients])
+    if stat and stat[1]:
+        return fail(check, "the plugin dropped %d bytes" % stat[1])
+    names = ["VDR", "client 1", "client 2"]
+    if rounds >= 2:
+        for n, a, b in zip(names, mem["first"], mem["last"]):
+            if a and b and b - a > 40000:
+                return fail(check, "%s memory grew from %d to %d kB in %d rounds"
+                            % (n, a, b, rounds - 1))
+    # mpv's own errors are about the stream's content: the iptv plugin
+    # sometimes delivers up to 2 s of the old channel after a switch, under
+    # the new channel's PMT (bench only, docs/lessons.md); counted, not failed
+    errors, mpv_errors = [], 0
+    for l in logs:
+        for x in open(l, errors="replace"):
+            if re.search(r"\[error\] mpv\[", x):
+                mpv_errors += 1
+            elif re.search(r"\[error\]|assert|AddressSanitizer", x):
+                errors.append(x.strip())
+    vlog = os.path.join(work, "vdr", "vdr.log")
+    if os.path.exists(vlog):
+        errors += [x.strip() for x in open(vlog, errors="replace")
+                   if "ERROR" in x and "mpvfe" in x]
+    if errors:
+        return fail(check, "%d error lines, first: %s" % (len(errors), errors[0][:200]))
+    ok(check, "%d rounds in %.0f min, memory (kB) VDR %s, clients %s / %s, %d mpv errors" % (
+        rounds, minutes, *("%d->%d" % (a, b) for a, b in zip(mem["first"], mem["last"])),
+        mpv_errors))
+
+
 def last_osd(osd):
     """The last OSD a client composed (--osd-dump), as RGB, or None."""
     files = sorted(glob.glob(os.path.join(osd, "*.ppm")), key=os.path.getmtime)
@@ -516,6 +807,32 @@ CHECKS = {
     "mixed_fastfwd_hd": lambda c, w: check_resume(c, w, "HD", "mixed_fastfwd_hd", "FORWARD",
                                                   "0:00:20", fbfe=True),
     "osd_reconnect": check_osd_reconnect,
+    "last_mark_hd": lambda c, w: check_last_mark(c, w, "HD", "last_mark_hd"),
+    "last_mark_sd": lambda c, w: check_last_mark(c, w, "SD", "last_mark_sd"),
+    "still_skip_sd": lambda c, w: check_still_skip(c, w, "SD", "still_skip_sd"),
+    "still_skip_hd": lambda c, w: check_still_skip(c, w, "HD", "still_skip_hd"),
+    "jump_hd": lambda c, w: check_jump(c, w, "HD", "jump_hd"),
+    "pes_progress": lambda c, w: check_replay_progress(c, w, "PES", "pes_progress", 120.0),
+    "pes_pause": lambda c, w: check_resume(c, w, "PES", "pes_pause", "PAUSE", "0:00:20"),
+    "pes_fastfwd": lambda c, w: check_resume(c, w, "PES", "pes_fastfwd", "FORWARD", "0:00:20"),
+    "clock_client": check_clock_client,
+    "soak": check_soak,
+}
+# run only when named
+NOT_BY_DEFAULT = {"soak"}
+
+# mpvfe plugin options per check (start_vdr.sh VDRFE_PLUGIN_ARGS)
+CHECK_PLUGIN_ARGS = {
+    "clock_client": lambda: "--clock-client=" + os.environ["VDRFE_TEST_ADDR"],
+}
+
+# setup.conf lines per check (start_vdr.sh SETUP)
+CHECK_SETUP = {
+    "last_mark_hd": "PauseAtLastMark = 1",
+    "last_mark_sd": "PauseAtLastMark = 1",
+    "still_skip_sd": "AdaptiveSkipInitial = 7",
+    "still_skip_hd": "AdaptiveSkipInitial = 7",
+    "jump_hd": "SkipSeconds = 30",
 }
 
 
@@ -544,7 +861,7 @@ def stop_vdr(work):
 
 def main():
     client, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
-    names = sys.argv[3:] or list(CHECKS)
+    names = sys.argv[3:] or [n for n in CHECKS if n not in NOT_BY_DEFAULT]
     video = os.path.join(work, "video")
     os.makedirs(work, exist_ok=True)
     if not glob.glob(os.path.join(video, "Radio", "*.rec", "index")):
@@ -554,7 +871,13 @@ def main():
                              text=True).stdout.splitlines()[0]
     VDR_VERSION = re.search(r"\((\d+\.\d+)", version).group(1)
     print(version, "with", PLUGIN)
+    os.environ["VDRFE_TEST_ADDR"] = own_address()
+    plugin_args = os.environ.get("VDRFE_PLUGIN_ARGS", "")
     for name in names:
+        os.environ["SETUP"] = CHECK_SETUP.get(name, "")
+        extra = CHECK_PLUGIN_ARGS.get(name)
+        os.environ["VDRFE_PLUGIN_ARGS"] = (plugin_args + " " + extra()).strip() if extra \
+            else plugin_args
         start_vdr(work, video)
         try:
             CHECKS[name](client, work)

@@ -30,9 +30,12 @@ test against a real VDR.
   (headless client against a real VDR, in the container).
 - `testbench/vdr/` — container with a real VDR (2.6.9 or 2.8) and the xineliboutput server:
   `Containerfile`, `run.sh` (host entry point), `make_recordings.sh`, `start_vdr.sh`, `svdrp.py`,
-  `livetv.sh` (live TV: the iptv plugin plays the SD/HD recordings as channels 2 and 3).
+  `livetv.sh` (live TV: the iptv plugin plays the SD/HD recordings as channels 2 and 3),
+  `ts2pes.py` (the SD recording as a PES recording of VDR before 1.7).
   vdr-fbfe (headless `--video=none`) stands in for vdr-sxfe.
 - `tools/` — debugging helpers (see below).
+- `VERSION` — the release, read by CMake and `plugin/Makefile`; `CHANGELOG.md` per release
+  (tags `vX.Y.Z`).
 
 ## Build and test
 
@@ -79,7 +82,7 @@ Before calling work done: unit tests, integration test and the sanitizer build a
 
 ## Debugging aids
 
-- `-v` debug, `-vv` protocol trace and mpv log, including `trick picture N: pts orig -> fake` lines and
+- `-v` debug (also the heap in use every 60 s), `-vv` protocol trace and mpv log, including `trick picture N: pts orig -> fake` lines and
   every `GETSTC`/`STC`.
 - `--vo=null --ao=null` headless, `--exit-after S`, `--script-keys "sleep:1500,m,DOWN,ENTER"`,
   `--keys=vdr` (VDR key names: FORWARD -> FastFwd, PLAY, STOP, digits, ...).

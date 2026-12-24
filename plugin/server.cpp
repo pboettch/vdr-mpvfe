@@ -20,8 +20,8 @@
 #include <cstring>
 #include <sstream>
 
-#ifndef MPVFE_VERSION
-#define MPVFE_VERSION "0.1.0"
+#ifndef MPVFE_RELEASE
+#define MPVFE_RELEASE "dev"
 #endif
 
 namespace mpvfe {
@@ -272,7 +272,8 @@ std::string cServer::Stat()
                   std::to_string(clock_client_) + ", master " + std::to_string(master_client_);
   for (auto &c : clients_)
     if (c)
-      s += "\nclient " + std::to_string(c->id) + (c->ready() ? " ready" : " connecting") +
+      s += "\nclient " + std::to_string(c->id) + " " + c->ip +
+           (c->ready() ? " ready" : " connecting") +
            ", queued " + std::to_string(c->data_queued) + " bytes" +
            (c->ext_clock ? ", CLOCK" : "") + (c->ext_pace ? ", PACE" : "");
   return s;
@@ -390,12 +391,17 @@ int64_t cServer::RequestStc(int timeout_ms)
 
 void cServer::UpdatePrimaryLocked()
 {
+  // the clock: the first ready CLOCK client from a --clock-client
+  // address, else the first ready CLOCK client
   int primary = -1;
-  for (auto &c : clients_)
-    if (c && c->ready() && c->ext_clock) {
-      primary = c->id;
-      break;
-    }
+  for (int pass = 0; pass < 2 && primary < 0; pass++)
+    for (auto &c : clients_)
+      if (c && c->ready() && c->ext_clock &&
+          (pass == 1 || std::find(cfg_.clock_hosts.begin(), cfg_.clock_hosts.end(), c->addr) !=
+                            cfg_.clock_hosts.end())) {
+        primary = c->id;
+        break;
+      }
   if (primary != clock_client_) {
     clock_client_ = primary;
     clock_.forget_reports();
@@ -643,7 +649,11 @@ void cServer::Accept()
     setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
     dsyslog("mpvfe: connection from %s", ip);
     std::lock_guard<std::mutex> lk(mtx_);
-    pending_.push_back(Pending{fd, {}, {}});
+    Pending p;
+    p.fd   = fd;
+    p.addr = sa.sin_addr.s_addr;
+    p.ip   = ip;
+    pending_.push_back(std::move(p));
   }
 }
 
@@ -694,6 +704,8 @@ bool cServer::HandleFirstLine(Pending &p, const std::string &line)
     auto c = std::make_unique<Client>();
     c->id = int(id);
     c->ctrl = p.fd;
+    c->addr = p.addr;
+    c->ip = p.ip;
     c->control_mode = true;
     c->inbuf = p.inbuf;
     int one = 1;
@@ -701,7 +713,7 @@ bool cServer::HandleFirstLine(Pending &p, const std::string &line)
     // "xineliboutput-<version>" is what clients check; EXT offers the
     // extensions of docs/server-plugin.md.
     QueueControlLocked(*c, std::string("VDR-") + VDRVERSION + " " + kProtocolName +
-                               " mpvfe-" MPVFE_VERSION " OSDSTREAM READY EXT");
+                               " mpvfe-" MPVFE_RELEASE " OSDSTREAM READY EXT");
     QueueControlLocked(*c, "CLIENT-ID " + std::to_string(id));
     isyslog("mpvfe: client %zu connected", id);
     clients_[id] = std::move(c);

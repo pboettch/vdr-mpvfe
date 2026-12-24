@@ -35,6 +35,9 @@ struct ServerConfig {
   int pace_ms = 3000;           // PACE: read-ahead limit in playing time
   int pace_pictures = 8;        // PACE in I-frame trick play
   size_t queue_bytes = 2 * 1024 * 1024;  // per client data queue (as xineliboutput)
+  // --clock-client: addresses (IPv4, network order) whose CLOCK reports
+  // count first; the first such client connected, else the first one
+  std::vector<uint32_t> clock_hosts;
 };
 
 class cServer : public cThread {
@@ -116,6 +119,8 @@ private:
     int ctrl = -1;              // control connection
     int data = -1;              // data connection (TCP)
     bool control_mode = false;  // sent CONTROL
+    uint32_t addr = 0;          // peer IPv4 address, network order
+    std::string ip;
     bool config_ok = false;     // sent CONFIG
     bool argb_rle = false;      // INFO ARGBOSD RLE
     bool argb = false;          // INFO ARGBOSD (with or without RLE)
@@ -132,6 +137,8 @@ private:
   // A connection that has not said what it is yet.
   struct Pending {
     int fd = -1;
+    uint32_t addr = 0;
+    std::string ip;
     std::string inbuf;
     std::string out;
   };

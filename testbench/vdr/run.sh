@@ -19,7 +19,7 @@ engine=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}
 
 "$engine" build -q -f "$repo/testbench/vdr/Containerfile" --build-arg VDR="$ver" \
   -t "$tag" "$repo/testbench/vdr" >/dev/null
-"$engine" run --rm -v "$repo:/repo:Z" -w /repo -e VDRFE_STRICT -e VDRFE_PLUGIN -e VDRFE_PLUGIN_ARGS "$tag" sh -c '
+"$engine" run --rm -v "$repo:/repo:Z" -w /repo -e VDRFE_STRICT -e VDRFE_PLUGIN -e VDRFE_PLUGIN_ARGS -e VDRFE_SOAK_MIN "$tag" sh -c '
   set -e
   b=build-'"$tag"'
   cmake -S . -B $b -G Ninja >/dev/null

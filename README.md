@@ -119,6 +119,42 @@ CI builds a Windows package (executable plus DLLs) and a macOS arm64
 package (executable plus dylibs) as artifacts. The macOS build is compiled
 and unit tested by CI only; playback on a Mac has not been tested yet.
 
+## Installing
+
+The client is one executable:
+
+```bash
+sudo cmake --install build                 # /usr/local/bin/vdr-mpvfe
+```
+
+`vdr-mpvfe --version` names the release and, for builds from git, the
+commit (`git describe`, taken when CMake configures). The version is in the
+file `VERSION`, shared with the server plugin; releases are tagged
+`vX.Y.Z`.
+
+On the VDR server nothing has to change: vdr-mpvfe talks to the stock
+xineliboutput plugin. The [mpvfe server plugin](#mpvfe-server-plugin-experimental)
+is optional. To switch a Debian/Ubuntu VDR (2.6 or later, packages from the
+distribution or vdr-portal) from xineliboutput to it:
+
+```bash
+sudo apt install vdr-dev                   # vdr.pc and the headers
+make -C plugin && sudo make -C plugin install
+# options as xineliboutput's: same port, so clients need no change
+printf '[mpvfe]\n--primary\n--remote=37890\n' | sudo tee /etc/vdr/conf.d/50-mpvfe.conf
+sudo mv /etc/vdr/conf.d/50-xineliboutput.conf /etc/vdr/conf.d/50-xineliboutput.conf.off
+sudo systemctl restart vdr
+```
+
+Allowed clients come from `<VDR config>/plugins/mpvfe/allowed_hosts.conf`
+(Debian: `/var/lib/vdr/plugins/mpvfe/`), else VDR's `svdrphosts.conf`;
+xineliboutput's `allowed_hosts.conf` can be copied over. Keys keep their
+`remote.conf` entries (the clients send the same key names). Not taken
+over: xineliboutput's local frontend (`--local`), UDP/RTP transport, the
+media player (`PLAYFILE`). Going back is the reverse: remove
+`50-mpvfe.conf`, rename `50-xineliboutput.conf.off`, restart VDR.
+`svdrpsend PLUG mpvfe STAT` shows the connected clients.
+
 ## Usage
 
 ```bash
@@ -215,9 +251,8 @@ channel) shows the first picture within 0.2-1.4 s. xine frontends
 (vdr-sxfe, checked with vdr-fbfe) work alone and next to vdr-mpvfe: they
 get the timing master role as with xineliboutput, and a true color OSD
 reduced to 256 colors if their video driver has no ARGB overlays. A
-client that connects while a menu is open gets all of it. Not
-checked yet: cutting marks, still pictures, PES recordings. Design and
-plan: [docs/server-plugin.md](docs/server-plugin.md).
+client that connects while a menu is open gets all of it. Cutting marks,
+still pictures, jumps and PES recordings were checked as well. Design and plan: [docs/server-plugin.md](docs/server-plugin.md).
 
 ```bash
 make -C plugin && sudo make -C plugin install   # needs vdr-dev (vdr.pc)
@@ -226,6 +261,8 @@ vdr -P "mpvfe --primary --remote=37890"   # instead of -P xineliboutput
 
 Options: `-r/--remote=[ADDR:]PORT`, `-o/--osd=WxH` (default 1280x720),
 `-p/--pace=MS` (0: off), `--primary`, `--no-discovery`,
+`--clock-client=ADDR[,ADDR...]` (with several clients, the one at these
+addresses provides the replay position; default: the first one),
 `--allowed-hosts=FILE` (default VDR's `svdrphosts.conf`). `svdrpsend PLUG
 mpvfe STAT` shows the stream, dropped data and the clients.
 
@@ -267,9 +304,14 @@ ctest --test-dir build --output-on-failure
   time, VDR's progress display against the picture, where Play resumes
   after pause, fast forward and fast rewind, how far VDR reads ahead
   in a radio replay, live TV through the iptv plugin (channel switches
-  with SVDRP `CHAN`, joining a running channel), and xineliboutput's
-  vdr-fbfe (headless, vdr-sxfe's protocol code) alone and next to
-  vdr-mpvfe. Server-side problems are
+  with SVDRP `CHAN`, joining a running channel), cutting marks (key 9 to
+  the last mark and Play with "Pause at last mark"), still pictures after a
+  skip while paused, jumps, an old PES recording (`ts2pes.py`), the OSD of
+  a client connecting while a menu is open, `--clock-client`, and
+  xineliboutput's vdr-fbfe (headless, vdr-sxfe's protocol code) alone and
+  next to vdr-mpvfe. `soak` (only when named, `VDRFE_SOAK_MIN`, default
+  10) zaps, replays and opens menus with two clients and checks that they
+  stay connected and that memory stays flat. Server-side problems are
   reported as known failures (`VDRFE_STRICT=1` makes them fail).
   `VDRFE_PLUGIN=mpvfe` runs the same checks against this repository's
   server plugin. CI runs both plugins on both versions.
