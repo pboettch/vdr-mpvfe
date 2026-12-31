@@ -270,8 +270,29 @@ void MpvPlayer::run()
         log(2, std::string("stream ended: ") + mpv_error_string(e->error));
       break;
     }
+    case MPV_EVENT_COMMAND_REPLY:
+      if (ev->reply_userdata && ev->reply_userdata == loaded_gen_ && ev->error >= 0) {
+        auto *r = static_cast<mpv_event_command *>(ev->data);
+        if (r->result.format == MPV_FORMAT_NODE_MAP)
+          for (int i = 0; i < r->result.u.list->num; i++)
+            if (!std::strcmp(r->result.u.list->keys[i], "playlist_entry_id") &&
+                r->result.u.list->values[i].format == MPV_FORMAT_INT64) {
+              want_entry_ = r->result.u.list->values[i].u.int64;
+              if (started_entry_ == want_entry_)
+                current_file_ = true;
+            }
+      }
+      break;
+    case MPV_EVENT_START_FILE:
+      started_entry_ = static_cast<mpv_event_start_file *>(ev->data)->playlist_entry_id;
+      if (want_entry_ >= 0 && started_entry_ == want_entry_)
+        current_file_ = true;
+      break;
     case MPV_EVENT_PLAYBACK_RESTART:
-      shown_ = true;
+      if (current_file_)
+        shown_ = true;
+      else
+        log(3, "playback restart of the previous stream: ignored");
       break;
     case MPV_EVENT_FILE_LOADED:
       apid_dirty_ = true;
@@ -341,7 +362,8 @@ void MpvPlayer::run_script_keys()
 uint64_t MpvPlayer::restart_stream(const std::vector<uint8_t> &prefix)
 {
   uint64_t gen = buffer_.restart(prefix);
-  shown_       = false;
+  current_file_ = false;  // the old one plays on until the new one is loaded
+  shown_        = false;
   if (!opts_.stream_dump.empty()) {
     std::lock_guard<std::mutex> lk(dump_mutex_);
     if (dump_file_)
@@ -389,13 +411,16 @@ void MpvPlayer::load_pending(uint64_t gen)
   if (pending_gen_ == 0 || gen != pending_gen_)
     return;
   pending_gen_ = 0;
+  current_file_ = false;
+  want_entry_   = -1;
+  loaded_gen_   = gen;
   // mpv 0.38 added an index argument before the options
   const char *cmd[] = {"loadfile", pending_url_.c_str(), "replace", "-1",
                        pending_opts_.c_str(), nullptr};
   const char *old[] = {"loadfile", pending_url_.c_str(), "replace", pending_opts_.c_str(),
                        nullptr};
   if (mpv_) {
-    mpv_command_async(mpv_, 0, loadfile_index_ ? cmd : old);
+    mpv_command_async(mpv_, gen, loadfile_index_ ? cmd : old);  // the reply names its entry
     // keep-open paused mpv at the end of the old stream
     set_flag("pause", want_pause_);
   }

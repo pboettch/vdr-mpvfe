@@ -98,6 +98,14 @@ private:
   std::atomic<bool> audio_off_{false};  // ... without audio: aid=no
   std::atomic<bool> pes_{false};      // PES stream (old recording)
   std::atomic<bool> shown_{false};    // a picture of the current stream shown
+  // mpv's PLAYBACK_RESTART names no file: one of the old stream (e.g. after
+  // its audio track changed on TRICKSPEED 1) can come after the switch to a
+  // new stream, and its time-pos would then be reported as the new stream's
+  // position. It counts only after the START_FILE of the last loadfile.
+  std::atomic<uint64_t> loaded_gen_{0};      // generation of the last loadfile
+  std::atomic<int64_t>  want_entry_{-1};     // its playlist entry, from the reply
+  int64_t               started_entry_ = -1; // entry of the last START_FILE
+  std::atomic<bool>     current_file_{false};  // mpv plays the last loadfile's file
   bool   loadfile_index_ = true;      // mpv >= 0.38 loadfile syntax
   bool   live_  = false;
   bool   volume_mute_ = false;

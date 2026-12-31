@@ -32,6 +32,8 @@ mpvfe server plugin (experimental, replaces xineliboutput's server side):
 * a client connecting while a menu is open gets all of it
 * smooth fast forward/rewind with interlaced HD coded as fields (PAFF)
 * a client joining a paused replay plays on after Play
+* Play after fast forward/rewind no longer stands 1-4 s now and then
+  (the client reported the old stream's position for the new one)
 
 Debian package of the plugin (`debian/`, `vdr-plugin-mpvfe`), installed
 disabled next to xineliboutput.

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <functional>
 #include <thread>
 
 using namespace vdrfe;
@@ -51,7 +52,13 @@ struct FakePlayer : IPlayer {
   void set_no_video(bool) override {}
   void set_audio_pid(int pid) override { audio_pid = pid; }
   void set_stream_format(bool p) override { pes = p; }
-  int64_t stc() override { return stc_value; }
+  std::function<void()> during_stc;  // runs inside stc(): another thread's work
+  int64_t stc() override
+  {
+    if (during_stc)
+      during_stc();
+    return stc_value;
+  }
   int drain(int) override { return drain_result; }
   void osd_changed() override { osd_changes++; }
 };
@@ -937,6 +944,27 @@ TEST(session_clock_reports_after_ext)
   // a reconnect forgets the extension until it is negotiated again
   f.s.reset();
   CHECK(!f.s.clock_on());
+}
+
+TEST(session_clock_drops_a_position_read_before_a_flush)
+{
+  // The position comes from mpv outside the session lock; a DISCARD that
+  // comes in meanwhile starts a new stream. Reported under the new
+  // generation, the old stream's position made the mpvfe plugin take the
+  // client for seconds behind, and PACE held VDR back after Play (real VDR:
+  // one Play in 10-20 after fast forward stood 1-3 s without a picture).
+  Fixture f;
+  auto now = std::chrono::steady_clock::now();
+  f.s.handle_line("EXT CLOCK PACE");
+  f.s.handle_line("CLOCKGEN 4000");
+  f.player.stc_value = 909000;
+  CHECK_EQ(f.s.clock_line(now), std::string("CLOCK 4000 909000 1000 0"));
+  f.player.during_stc = [&] { f.s.handle_line("DISCARD 6000 0"); };
+  CHECK(f.s.clock_line(now + std::chrono::milliseconds(Session::kClockReportMs)).empty());
+  f.player.during_stc = nullptr;
+  f.player.stc_value = 1800000;  // a picture of the new stream
+  CHECK_EQ(f.s.clock_line(now + std::chrono::milliseconds(Session::kClockReportMs + 10)),
+           std::string("CLOCK 6000 1800000 1000 0"));
 }
 
 TEST(session_clock_reports_every_trick_picture_with_its_original_pts)

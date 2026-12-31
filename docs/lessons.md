@@ -307,6 +307,18 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
 - **`time-pos` is 0 until the first picture of a new stream is shown.** Answering GETSTC with it
   sends VDR to position 0 (resume point, progress). `MpvPlayer::stc()` returns -1 until
   `MPV_EVENT_PLAYBACK_RESTART`, and the session then repeats the last position it reported.
+- **A position of the old stream must never go out under the new generation.** Two races
+  did that right after a DISCARD: `Session::clock_line` read mpv's position outside its lock
+  and named it with the generation of a DISCARD handled meanwhile; and a
+  `MPV_EVENT_PLAYBACK_RESTART` of the old stream (TRICKSPEED 1 changes its audio track just
+  before the DISCARD) set "shown" after the switch. The mpvfe plugin then took the client
+  for seconds behind and PACE held VDR back: against the real VDR, 1 Play in 10-20 after
+  fast forward or rewind stood 1-4 s without a picture (VDR handed out 130-250 KB in that
+  time, 10 MB otherwise). The session now drops a position read across a generation
+  change, and a playback restart counts only after the `START_FILE` of the last
+  `loadfile` (its playlist entry from the command reply): 28 of 28 Plays then showed the
+  first picture within 0.1 s. The bench's synthetic recordings hit it rarely (2 early
+  reports in 27 Plays, no stall).
 - **Slow I-frame trickles stall mpv** in several independent ways, each one found in turn:
   - lavf probes for `analyzeduration` of stream time, i.e. ~12 pictures: use 0.05 s;
   - frame threading delays the first output by one picture per thread: one thread;

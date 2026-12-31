@@ -308,15 +308,22 @@ int64_t Session::current_stc(bool tight_polling, bool *fresh)
 
 std::string Session::clock_line(std::chrono::steady_clock::time_point now)
 {
+  uint64_t gen;
   {
     std::lock_guard<std::mutex> lk(mutex_);
     if (!clock_on_)
       return {};
+    gen = gen_;
   }
   int64_t stc = player_.stc();
   std::lock_guard<std::mutex> lk(mutex_);
   if (stc < 0)
     return {};  // nothing of this stream on screen: the server knows better
+  // A DISCARD came in meanwhile: stc is the old stream's position, and
+  // reported under the new generation it held the server's PACE back
+  // (the plugin took the client for seconds behind).
+  if (gen != gen_)
+    return {};
   if (retime_.has_timeline()) {
     int64_t o = retime_.original_for(stc);
     if (o < 0)
