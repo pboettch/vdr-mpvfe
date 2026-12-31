@@ -50,8 +50,8 @@ Not yet supported:
 * UDP/RTP transports (TCP only)
 * a still picture for a frontend that connects to a paused replay: VDR
   sends nothing while paused, so it shows the OSD only; after Play
-  replay goes on about 4 s after the paused picture (the mpvfe plugin;
-  measured with VDR 2.8.4)
+  replay goes on 4 s (VDR 2.8.4) to 8 s (VDR 2.6.9) after the paused
+  picture (the mpvfe plugin)
 
 Several frontends at once: xineliboutput asks every connected frontend
 for the playback position (`GETSTC`) and uses the first answer. VDR

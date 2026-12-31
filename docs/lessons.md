@@ -270,7 +270,8 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   (up to PACE's 3 s), the new client could not report a picture without data, and PACE held
   VDR back for good. The clock now starts afresh when the CLOCK client changes, keeping the
   last position for VDR until the new client reports. VDR goes on from what it read last,
-  so the new client starts about 4 s after the paused picture.
+  so the new client starts after the paused picture: +4 s with VDR 2.8.4, +8 s with 2.6.9,
+  although `cDvbPlayer::Play()` and `Pause()` are the same in both (cause not settled).
 - **With CLOCK, resume after trick play is exact**: VDR resumes at the frame nearest to the
   position the plugin answers, and that is the picture the client last reported (measured
   0.0 s off after FastFwd and FastRew, SD and HD, VDR 2.6.9 and 2.8.4).

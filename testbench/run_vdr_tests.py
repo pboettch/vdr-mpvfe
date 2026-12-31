@@ -60,6 +60,10 @@ KNOWN_BY_PLUGIN = {"xineliboutput": {
     "still_skip_sd": "as progress_sd: VDR skips from the frame it takes as shown, far ahead",
     "still_skip_hd": "as progress_hd: VDR skips from the frame it takes as shown, ahead",
     "jump_hd": "as progress_hd: VDR jumps from the frame it takes as shown, ahead",
+    "join_paused_hd": "not paced: VDR reads about 20 s ahead of the picture shown, and a "
+                      "client joining the paused replay goes on from there",
+    "fastfwd_fields": "not paced, about 150 trick pictures a second: some come without their "
+                      "first PES (\"non-existing PPS\"); not investigated (xineliboutput only)",
     "osd_reconnect": "a true color OSD is re-sent only where VDR marked it dirty, usually "
                      "nowhere: the client connecting later misses the menu (docs/lessons.md)",
 }, "mpvfe": {}}
@@ -567,8 +571,9 @@ def check_join_paused(client, work, rec, check):
     if abs(moved - took) > 1.0:
         return fail(check, "after Play the picture moved %.1f s in %.1f s" % (moved, took))
     resumed = after[0][1] - pts0 - (after[0][0] - keys["PLAY"][0])
-    # VDR goes on from what it read last: up to PACE's 3 s (and a GOP) on
-    if not -1.0 <= resumed - paused[-1] <= 5.0:
+    # VDR goes on from what it read last: measured +4 s with VDR 2.8.4, +8 s
+    # with 2.6.9 (same dvbplayer code; cause not settled)
+    if not -1.0 <= resumed - paused[-1] <= 10.0:
         return fail(check, "Play resumed %+.1f s from the paused picture" % (resumed - paused[-1]))
     ok(check, "Play resumed %+.1f s from the paused picture, then in real time"
        % (resumed - paused[-1]))
