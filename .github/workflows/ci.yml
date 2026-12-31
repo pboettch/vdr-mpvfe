@@ -46,6 +46,13 @@ jobs:
           CONTAINER_ENGINE: docker
           VDRFE_PLUGIN: ${{ matrix.plugin }}
         run: testbench/vdr/run.sh ${{ matrix.vdr }}
+      # the client logs of every check, kept by run.sh when a check failed
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: vdr-logs-${{ matrix.vdr }}-${{ matrix.plugin }}
+          path: build-vdrfe-vdr*/logs/
+          if-no-files-found: ignore
 
   macos:
     runs-on: macos-latest

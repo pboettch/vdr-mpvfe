@@ -94,6 +94,8 @@ Before calling work done: unit tests, integration test and the sanitizer build a
   handed to mpv, one `gen-N.ts` per flush (after retiming).
 - `VDRFE_PLUGIN_ARGS=--pace=0` passes options to the mpvfe plugin in the container;
   `PLUG mpvfe STAT` (SVDRP) shows bytes handed out, dropped data and the clients.
+- A failed `testbench/vdr/run.sh` keeps the client log of every check in
+  `build-vdrfe-vdrXX/logs/`; CI uploads them as the artifact `vdr-logs-<vdr>-<plugin>`.
 - SVDRP (port 6419) to drive and check the server: `PLAY <n> [hh:mm:ss|begin]`, `CHAN`, `LSTR`,
   `LSTR <n>` (info, `X 1` = MPEG-2, `X 5` = H.264), `LSTT`, `HITK <key>`.
 - `tools/vdr_ptsindex.py` (run on the VDR machine, read-only) lists the keyframes of a recording

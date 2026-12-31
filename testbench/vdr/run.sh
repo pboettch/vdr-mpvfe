@@ -25,5 +25,10 @@ engine=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}
   cmake -S . -B $b -G Ninja >/dev/null
   cmake --build $b >/dev/null
   make -s -C plugin BUILDDIR=../$b/plugin SOFILE=../$b/plugin/libvdr-mpvfe.so install >/dev/null
-  python3 -I testbench/run_vdr_tests.py $b/vdr-mpvfe /tmp/vdrtest "$@"
+  # a failed run keeps the client logs in $b/logs (CI uploads them)
+  python3 -I testbench/run_vdr_tests.py $b/vdr-mpvfe /tmp/vdrtest "$@" || {
+    rc=$?
+    rm -rf "${b:?}/logs" && mkdir -p "$b/logs" && cp /tmp/vdrtest/*.log "$b/logs/"
+    exit $rc
+  }
 ' sh "$@"
