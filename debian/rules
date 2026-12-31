@@ -1,0 +1,42 @@
+#!/usr/bin/make -f
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Builds the VDR plugin (plugin/Makefile, package vdr-plugin-mpvfe). The
+# client is not packaged; CMake builds only the unit tests, which cover
+# the plugin's clock and the OSD encoders it shares with the client.
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+include /usr/share/dpkg/buildopts.mk
+
+NOCHECK := $(filter nocheck,$(DEB_BUILD_OPTIONS))
+PLUGIN_BUILD := $(CURDIR)/debian/build-plugin
+# The plugin's objects and library go below debian/, not into plugin/,
+# so a build in a developer's tree leaves their own plugin build alone.
+PLUGIN_MAKE = $(MAKE) -C plugin $(if $(DEB_BUILD_OPTION_PARALLEL),-j$(DEB_BUILD_OPTION_PARALLEL)) \
+	BUILDDIR=$(PLUGIN_BUILD) SOFILE=$(PLUGIN_BUILD)/libvdr-mpvfe.so
+
+%:
+	dh $@ --builddirectory=debian/build --with vdrplugin
+
+override_dh_auto_configure:
+ifeq ($(NOCHECK),)
+	dh_auto_configure -- -DVDRFE_BUILD_CLIENT=OFF -DVDRFE_BUILD_TESTS=ON
+endif
+
+override_dh_auto_build:
+	$(PLUGIN_MAKE)
+ifeq ($(NOCHECK),)
+	dh_auto_build -- vdrfe_tests
+endif
+
+override_dh_auto_test:
+ifeq ($(NOCHECK),)
+	debian/build/vdrfe_tests
+endif
+
+override_dh_auto_install:
+	$(PLUGIN_MAKE) install-lib DESTDIR=$(CURDIR)/debian/vdr-plugin-mpvfe
+
+override_dh_auto_clean:
+	dh_auto_clean
+	rm -rf $(PLUGIN_BUILD)

@@ -1,5 +1,18 @@
 cmake_minimum_required(VERSION 3.16)
-project(vdr-mpvfe VERSION 0.1.0 LANGUAGES CXX)
+# The version lives in VERSION (also read by plugin/Makefile).
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" VDRFE_RELEASE LIMIT_COUNT 1)
+project(vdr-mpvfe VERSION ${VDRFE_RELEASE} LANGUAGES CXX)
+# Builds from git name the commit too ("0.1.0 (v0.1.0-3-gabc1234)").
+set(VDRFE_VERSION_STRING "${PROJECT_VERSION}")
+find_package(Git QUIET)
+if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+  execute_process(COMMAND "${GIT_EXECUTABLE}" describe --tags --always --dirty
+                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                  OUTPUT_VARIABLE VDRFE_GIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  if(VDRFE_GIT AND NOT VDRFE_GIT STREQUAL "v${PROJECT_VERSION}")
+    set(VDRFE_VERSION_STRING "${PROJECT_VERSION} (${VDRFE_GIT})")
+  endif()
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,6 +45,7 @@ add_library(vdrfe_core STATIC
   src/core/osd_command.cpp
   src/core/rle.cpp
   src/core/osd_compositor.cpp
+  src/core/quantize.cpp
   src/core/stream_parsers.cpp
   src/core/ts_psi.cpp
   src/core/ts_retime.cpp
@@ -96,7 +110,7 @@ if(VDRFE_BUILD_CLIENT)
   )
   target_include_directories(vdr-mpvfe PRIVATE src/app)
   target_link_libraries(vdr-mpvfe PRIVATE vdrfe_core vdrfe_net ${VDRFE_MPV_TARGET})
-  target_compile_definitions(vdr-mpvfe PRIVATE VDRFE_VERSION="${PROJECT_VERSION}")
+  target_compile_definitions(vdr-mpvfe PRIVATE VDRFE_VERSION="${VDRFE_VERSION_STRING}")
   install(TARGETS vdr-mpvfe RUNTIME DESTINATION bin)
 endif()
 
@@ -118,10 +132,13 @@ if(VDRFE_BUILD_TESTS)
     tests/test_h264_renumber.cpp
     tests/test_stream_buffer.cpp
     tests/test_options.cpp
+    tests/test_plugin_clock.cpp
+    tests/test_quantize.cpp
     src/app/stream_buffer.cpp
     src/app/options.cpp
+    plugin/clock.cpp
   )
-  target_include_directories(vdrfe_tests PRIVATE tests src/app)
+  target_include_directories(vdrfe_tests PRIVATE tests src/app plugin)
   target_link_libraries(vdrfe_tests PRIVATE vdrfe_core)
   add_test(NAME unit COMMAND vdrfe_tests)
 
@@ -132,6 +149,6 @@ if(VDRFE_BUILD_TESTS)
     add_test(NAME integration
       COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/testbench/run_integration.py
               $<TARGET_FILE:vdr-mpvfe> ${CMAKE_BINARY_DIR}/testmedia)
-    set_tests_properties(integration PROPERTIES TIMEOUT 180)
+    set_tests_properties(integration PROPERTIES TIMEOUT 300)
   endif()
 endif()

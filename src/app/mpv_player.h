@@ -49,7 +49,11 @@ public:
   uint64_t restart_stream(const std::vector<uint8_t> &prefix) override;
   bool     write(uint64_t gen, const uint8_t *data, size_t len) override;
   void     set_playback(double speed, bool trick, bool iframes, bool iframe_audio) override;
-  void     end_stream(uint64_t gen) override { buffer_.set_eof(gen); }
+  void     end_stream(uint64_t gen) override
+  {
+    load_pending(gen);
+    buffer_.set_eof(gen);
+  }
   void     set_live(bool live) override;
   void     set_volume(int percent) override;
   void     set_audio_delay_ms(int ms) override;
@@ -94,6 +98,14 @@ private:
   std::atomic<bool> audio_off_{false};  // ... without audio: aid=no
   std::atomic<bool> pes_{false};      // PES stream (old recording)
   std::atomic<bool> shown_{false};    // a picture of the current stream shown
+  // mpv's PLAYBACK_RESTART names no file: one of the old stream (e.g. after
+  // its audio track changed on TRICKSPEED 1) can come after the switch to a
+  // new stream, and its time-pos would then be reported as the new stream's
+  // position. It counts only after the START_FILE of the last loadfile.
+  std::atomic<uint64_t> loaded_gen_{0};      // generation of the last loadfile
+  std::atomic<int64_t>  want_entry_{-1};     // its playlist entry, from the reply
+  int64_t               started_entry_ = -1; // entry of the last START_FILE
+  std::atomic<bool>     current_file_{false};  // mpv plays the last loadfile's file
   bool   loadfile_index_ = true;      // mpv >= 0.38 loadfile syntax
   bool   live_  = false;
   bool   volume_mute_ = false;
@@ -107,6 +119,16 @@ private:
   int  osd_dump_count_ = 0;
   bool screenshot_done_ = false;
   std::mutex dump_mutex_;          // --stream-dump
+  // A new stream is loaded into mpv only when its first data arrives (or it
+  // ends): until then mpv keeps the last picture of the old one on screen
+  // (keep-open), as xine does over a flush. VDR 2.6's Play at the last cut
+  // mark flushes and sends nothing more: loaded at once, the screen went
+  // black. The session reports no position from the flush on anyway.
+  std::mutex load_mutex_;
+  uint64_t   pending_gen_ = 0;     // 0: loaded
+  std::atomic<bool> want_pause_{false};  // set_playback: speed 0
+  std::string pending_url_, pending_opts_;
+  void load_pending(uint64_t gen);
   FILE      *dump_file_ = nullptr;
   uint64_t   dump_gen_  = 0;
 

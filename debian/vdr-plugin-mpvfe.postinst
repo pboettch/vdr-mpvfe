@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -e
+
+dir=/var/lib/vdr/plugins/mpvfe
+xine_hosts=/var/lib/vdr/plugins/xineliboutput/allowed_hosts.conf
+
+case "$1" in
+    configure)
+        chown vdr:vdr "$dir"
+        # First install: take over xineliboutput's list of allowed clients
+        # (same format). Without a list mpvfe uses VDR's svdrphosts.conf.
+        if [ -z "$2" ] && [ ! -e "$dir/allowed_hosts.conf" ] \
+           && [ -r "$xine_hosts" ]; then
+            cp -L "$xine_hosts" "$dir/allowed_hosts.conf"
+            chown vdr:vdr "$dir/allowed_hosts.conf"
+            chmod 644 "$dir/allowed_hosts.conf"
+        fi
+    ;;
+    abort-upgrade|abort-remove|abort-deconfigure)
+    ;;
+    *)
+        echo "postinst called with unknown argument '$1'" >&2
+        exit 1
+    ;;
+esac
+
+#DEBHELPER#
+
+exit 0

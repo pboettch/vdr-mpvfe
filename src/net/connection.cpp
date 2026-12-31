@@ -55,6 +55,16 @@ bool Connection::open(const std::string &host, int port, std::string &error)
     client_id_ = -1;
   ctrl_.set_nodelay(true);
   log(1, "connected: " + greeting_ + " (client id " + std::to_string(client_id_) + ")");
+  // The mpvfe plugin offers extensions; xineliboutput does not ("EXT" is
+  // the last word of the greeting). The answer comes on the control loop.
+  if (want_ext_ && (greeting_.size() >= 4 && greeting_.compare(greeting_.size() - 4, 4, " EXT") == 0)) {
+    static const char req[] = "EXT CLOCK PACE\r\n";
+    log(3, "-> EXT CLOCK PACE");
+    if (!ctrl_.send_all(req, sizeof(req) - 1)) {
+      error = "control channel write failed";
+      return false;
+    }
+  }
 
   // --- data channel (TCP)
   uint32_t ip = 0;
@@ -97,6 +107,7 @@ void Connection::start()
   // ARGB OSD with RLE compression; the server then can offer true color
   // OSDs (high color skins) to VDR.
   send_line("INFO ARGBOSD RLE");
+  session_.config_sent();  // the first reply times the round trip
   send_line("CONFIG");
   ctrl_thread_ = std::thread([this] { control_loop(); });
   data_thread_ = std::thread([this] { data_loop(); });

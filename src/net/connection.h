@@ -26,6 +26,10 @@ public:
   // Connect control + data channels. Blocking (a few seconds at most).
   bool open(const std::string &host, int port, std::string &error);
 
+  // Ask for the server's extensions (EXT in the greeting, mpvfe plugin;
+  // docs/server-plugin.md). Default on.
+  void set_extensions(bool on) { want_ext_ = on; }
+
   // Reset the session, request the configuration and start reading.
   void start();
 
@@ -58,6 +62,7 @@ private:
   std::string error_;
   std::mutex error_mutex_;
   std::string greeting_;
+  bool want_ext_ = true;
   int client_id_ = -1;
 };
 

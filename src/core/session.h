@@ -100,9 +100,10 @@ public:
 
   struct Stats {
     uint64_t frames = 0, bytes = 0, dropped = 0, discards = 0, osd_cmds = 0;
-    uint64_t stc_polls = 0, stc_pushes = 0;
+    uint64_t stc_polls = 0, stc_pushes = 0, stc_held = 0;
   };
-  // Call regularly (every ~200 ms). In I-frame trick play and still mode,
+  // Call regularly (every ~200 ms). In I-frame trick play, still mode and
+  // when paused with nothing of the stream on screen,
   // ends the player's stream when the server has sent nothing for kTrickIdleMs:
   // the demuxer and mpv hold back the last pictures until more data
   // follows, which never comes at the start or end of a recording, where
@@ -131,11 +132,53 @@ public:
   void key_sent(std::chrono::steady_clock::time_point now =
                     std::chrono::steady_clock::now());
   static constexpr int kKeyPushHoldMs = 1000;
+  // The answer to a request already answered by a pushed line is one line
+  // too many: the plugin keeps it as the answer to its next request. A
+  // request that arrives less than a round trip after a key, while lines
+  // were pushed up to the key, was sent before the server read the key and
+  // was answered by them; the explicit answer would leave after the key and
+  // could reach the server after the flush (VDR 2.8: the still picture at
+  // the last cut mark, replay paused before anything new is shown). Such an
+  // answer waits for the flush and then carries the position after it.
+  // Without a flush a round trip plus kDeferredAnswerMs after the key, one
+  // of them goes out with the position as it is (the server may have read
+  // the key and asked before flushing: VDR's Empty()); the others still
+  // wait for the flush and are dropped when the key hold ends (a key that
+  // flushes nothing). The round trip is timed from CONFIG to the server's
+  // first reply (config_sent()).
+  void config_sent(std::chrono::steady_clock::time_point now =
+                       std::chrono::steady_clock::now());
+  static constexpr int kDeferredAnswerMs = 100;
+  // A held answer is due (stc_push_line() returns it): keep calling.
+  bool answer_held() const
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return held_answers_ > 0;
+  }
   // A GETSTC right after a flush can come before the new data: the plugin
   // writes data from its own queue, 30-40 ms behind the control lines on a
   // LAN. Before answering the first one of a stream, wait this long at most
   // for the new data (VDR gives up on an answer after 300 ms).
   static constexpr int kFirstDataWaitMs = 150;
+  // CLOCK extension (mpvfe server plugin, docs/server-plugin.md): the
+  // client reports the picture on screen, "CLOCK <gen> <pts> <speed> <age>"
+  // (gen: position of the last DISCARD, speed in 1/1000, 0 in I-frame trick
+  // play and pause; age in us), and the server answers VDR's position
+  // requests itself. Reports go out when a picture of a new stream is
+  // shown, when the speed changes, for every new picture while the
+  // position does not run on its own, and every kClockReportMs.
+  // Returns the line to send now, empty when none is due; call every few
+  // ms (kClockPollMs).
+  std::string clock_line(std::chrono::steady_clock::time_point now =
+                             std::chrono::steady_clock::now());
+  static constexpr int kClockReportMs = 200;
+  static constexpr int kClockPollMs = 20;
+  bool clock_on() const
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return clock_on_;
+  }
+
   // Called after each GETSTC answered (wakes the pushing thread).
   std::function<void()> on_stc_poll;
 
@@ -154,10 +197,12 @@ private:
   void log(int level, const std::string &m) const;
   void discard(uint64_t index);
   void apply_trick_speed(int speed, bool backwards);
-  void restart_locked();
+  void restart_locked(const std::vector<uint8_t> &prefix = {});
   // `fresh` (optional): false when the value is only the last position
   // repeated, as nothing of the current stream is known yet
   int64_t current_stc(bool tight_polling, bool *fresh = nullptr);
+  // A GETSTC already answered by a pushed line (see key_sent); mutex_ held
+  bool answered_by_push(std::chrono::steady_clock::time_point now) const;
   void    wait_for_stream_data();
   bool    note_stc_poll(std::chrono::steady_clock::time_point now);
 
@@ -178,6 +223,15 @@ private:
   TsRetimer  retime_;             // I-frame trick mode timestamps
   bool       iframe_mode_ = false;  // last set_playback(..., iframes)
   bool       still_       = false;  // STILL 1: one picture follows (paused + jump)
+  // What the player got of a still picture's stream (with the PAT/PMT put
+  // before it): when data follows after the stream was ended to show the
+  // picture (Play without a flush: xineliboutput's IBP trick speed), the
+  // new stream starts with it, so that the decoder has the I-frame the
+  // following frames refer to. VDR 2.8 at the last cut mark sends a few of
+  // them and pauses: without the I-frame nothing could be shown.
+  std::vector<uint8_t> still_data_;
+  uint64_t   still_data_gen_ = 0;
+  static constexpr size_t kMaxStillData = 4 * 1024 * 1024;
   SilentAudio silent_;            // silence for passthrough in trick play
   std::string passthrough_;
   std::chrono::steady_clock::time_point last_data_{};  // last stream data
@@ -197,9 +251,25 @@ private:
   uint64_t   tight_logged_gen_ = UINT64_MAX;
   bool       tight_ = false;  // last GETSTC came in a tight loop
   std::chrono::steady_clock::time_point push_until_{};
+  std::chrono::steady_clock::time_point last_push_{};    // last pushed line
+  std::chrono::steady_clock::time_point last_key_{};     // key_sent()
+  std::chrono::steady_clock::time_point config_sent_at_{};
+  int        rtt_us_ = -1;          // CONFIG to the first reply; -1: unknown
+  int        held_answers_ = 0;     // answers waiting for the flush
+  bool       held_one_sent_ = false;  // one went out without a flush
+  uint64_t   held_discards_ = 0;    // stats_.discards when they were held
+  std::chrono::steady_clock::time_point held_until_{};
   std::chrono::steady_clock::time_point push_hold_until_{};  // key_sent()
   int      audio_pid_     = -1;
   Stats    stats_;
+  // CLOCK extension
+  bool     clock_on_       = false;
+  uint64_t clock_gen_      = 0;     // DISCARD position (or CLOCKGEN) of this stream
+  int      clock_speed_    = 1000;  // playing speed in 1/1000 for the reports
+  uint64_t clock_sent_gen_ = UINT64_MAX;
+  int64_t  clock_sent_pts_ = -1;
+  int      clock_sent_speed_ = -1;
+  std::chrono::steady_clock::time_point clock_sent_at_{};
 
   std::mutex    osd_mutex_;
   OsdCompositor osd_;

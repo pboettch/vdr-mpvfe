@@ -17,6 +17,10 @@
 #include <mutex>
 #include <thread>
 
+#ifdef __GLIBC__
+#  include <malloc.h>
+#endif
+
 using namespace vdrfe;
 
 namespace {
@@ -43,6 +47,16 @@ void log_msg(int level, const std::string &msg)
 
 int main(int argc, char **argv)
 {
+#ifdef __GLIBC__
+  // glibc gives each thread that allocates its own arena (up to 8 per
+  // core), and mpv starts new decoder and demuxer threads for every stream:
+  // with many channel switches and replays the memory freed in one arena
+  // is not reused by the next stream's threads, and the client grew by
+  // about 10 MB per 100 s of zapping and trick play (container soak). Two
+  // arenas kept it flat. MALLOC_ARENA_MAX in the environment wins.
+  if (!std::getenv("MALLOC_ARENA_MAX"))
+    mallopt(M_ARENA_MAX, 2);
+#endif
   // libmpv requires the C numeric locale
   std::setlocale(LC_NUMERIC, "C");
 
@@ -92,6 +106,7 @@ int main(int argc, char **argv)
       log_msg);
   Connection conn(session, log_msg);
   conn_ptr = &conn;
+  conn.set_extensions(opts.server_ext);
   player.set_session(&session);
   session.set_passthrough(opts.passthrough);
   // Keys and unasked STC lines share one order: after a key no line
@@ -182,11 +197,24 @@ int main(int argc, char **argv)
           sent = !line.empty();
         }
         lk.lock();
-        if (!sent)
+        if (!sent && !session.answer_held())
           break;
         push_cv.wait_for(lk, std::chrono::milliseconds(Session::kStcPushMs),
                          [&] { return stop.load(); });
       }
+    }
+  });
+
+  // Position reports for a server with the CLOCK extension (mpvfe plugin)
+  std::thread reporter([&] {
+    while (!stop) {
+      wait(Session::kClockPollMs);
+      if (stop || !conn.alive())
+        continue;
+      std::lock_guard<std::mutex> order(send_order);
+      std::string line = session.clock_line();
+      if (!line.empty())
+        conn.send_line(line);
     }
   });
 
@@ -199,6 +227,7 @@ int main(int argc, char **argv)
     push_cv.notify_all();
   }
   pusher.join();
+  reporter.join();
   player.buffer().close();  // unblocks a data thread waiting for buffer space
   supervisor.join();
   auto st = session.stats();
@@ -206,6 +235,6 @@ int main(int argc, char **argv)
                  ", dropped " + std::to_string(st.dropped) + ", discards " +
                  std::to_string(st.discards) + ", osd " + std::to_string(st.osd_cmds) +
                  ", GETSTC " + std::to_string(st.stc_polls) + ", STC pushed " +
-                 std::to_string(st.stc_pushes));
+                 std::to_string(st.stc_pushes) + ", held " + std::to_string(st.stc_held));
   return exit_code;
 }

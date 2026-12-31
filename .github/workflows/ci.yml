@@ -30,6 +30,30 @@ jobs:
           ASAN_OPTIONS: detect_leaks=0
         run: ctest --test-dir build --output-on-failure
 
+  # The client against a real VDR (2.6.9 from Debian 13, 2.8 from
+  # apt.vdr-portal.de) with the xineliboutput plugin, in a container.
+  vdr:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        vdr: ["2.6", "2.8"]
+        plugin: ["xineliboutput", "mpvfe"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test against VDR ${{ matrix.vdr }} with ${{ matrix.plugin }}
+        env:
+          CONTAINER_ENGINE: docker
+          VDRFE_PLUGIN: ${{ matrix.plugin }}
+        run: testbench/vdr/run.sh ${{ matrix.vdr }}
+      # the client logs of every check, kept by run.sh when a check failed
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: vdr-logs-${{ matrix.vdr }}-${{ matrix.plugin }}
+          path: build-vdrfe-vdr*/logs/
+          if-no-files-found: ignore
+
   macos:
     runs-on: macos-latest
     steps:

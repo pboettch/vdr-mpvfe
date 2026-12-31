@@ -80,6 +80,37 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   shows as the still picture. `FindIndex`/`FindFrameNumber` only know frames sent since the
   flush, so a position before all of them still maps to the first one (resume, progress,
   jumps).
+- **Play from a still flushes only without IBP trick speed** (VDR 2.8.4 `cDvbPlayer::Play`:
+  `Empty()` unless `DeviceHasIBPTrickSpeed()`; xineliboutput answers with its `ibp_trickspeed`
+  setting, on by default, so the container's stock setup does not flush; the mpvfe plugin
+  does). Without the flush, Play at the last mark (container, VDR 2.8.4, xineliboutput,
+  2026-12-23) reads on after the still frame, asks for the position at once, gets the
+  still's (the mark: correct, as nothing was flushed), pauses, and then sends the frames
+  after the mark's I-frame. The client had ended the still's stream to show it, so they
+  opened a new stream: B-frames without their I-frame, and a paused decoder that holds
+  pictures back for reordering, so the screen stayed black. Now the client keeps what it
+  handed the player for a still picture and starts a stream reopened after it with that
+  data (`Session::still_data_`), and when paused with nothing of the stream shown it ends
+  the stream after 500 ms of no data (`Session::tick`). Both were needed: either alone
+  left `last_mark_hd` black.
+- **VDR 2.6 flushes on Play at the last mark and then sends nothing** (2.6.9, "Pause at
+  last mark", mpvfe plugin, 2026-12-23): DISCARD, STILL 0, no data, no position request,
+  as VDR is already at the mark and stops reading there. xine keeps the last picture on
+  screen over a flush; mpv showed black from the `loadfile` of the new stream on. The
+  client now loads a new stream into mpv only when its first data arrives (or it is
+  ended as a still picture); until then `keep-open` keeps the old picture, and `pause` is
+  set again on loading (keep-open paused mpv at the end of the old stream). The session
+  reports no position from the flush on, whatever is on screen.
+- **xineliboutput skips and jumps from the frame VDR takes as shown**, which the
+  1024-frame limit above puts ahead of the picture: key 3 while paused moved the SD picture
+  60 s instead of 7, Yellow 32-34 s instead of 30 (container, both VDR versions). The mpvfe
+  plugin's CLOCK has no such offset.
+- **Old PES recordings for tests** (`testbench/vdr/ts2pes.py`): VDR 2.x still plays the
+  format of VDR before 1.7 (`001.vdr` with PES packets, `index.vdr` with 8 byte entries:
+  offset, frame type 1/2/3, file number, reserved; `info.vdr`, `marks.vdr`; directory name
+  `YYYY-MM-DD.HH.MM.PP.LL.rec`). `vdr --genindex` handles TS only, so the script writes
+  the index itself: one PES packet per frame from the TS recording, split where the
+  length field overflows.
 - **The data connection runs 25-40 ms behind the control connection** (LAN, measured: the
   in-band DISCARD came 37-40 ms after the control one). A GETSTC right after a flush usually
   comes before the new data. The first GETSTC of a stream waits up to 150 ms for it
@@ -119,7 +150,12 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   250 KB queued (40 ms, 20 Mbit/s, also with 300 ms stalls every 3-5 s like retransmissions
   after packet loss) the display was right. Low bitrates and 50 fps channels (1024 frames =
   20 s) are the most exposed; a link that buffers megabytes (bufferbloat, large TCP send
-  buffers) can tip it.
+  buffers) can tip it. The container test bench (`testbench/vdr/run.sh`, 2026-12-20) shows
+  it on the LAN-free loopback with VDR 2.6.9 and 2.8.4 alike: a 1 Mbit/s SD recording
+  (1024 frames = 4.9 MB) shows the progress about 57 s ahead from the first display on, an
+  H.264 720p50 recording at 4 Mbit/s (1024 frames = 20 s, 10 MB) about 6 s. With the
+  client's queue cut from 8 MiB to 2 MiB the HD error dropped to 2 s and SD to 5.5 s: the
+  client's own buffer is the largest share, but no client buffer size fixes low bitrates.
 - **The pictures VDR still has buffered then trickle out** (an H.264 HD recording,
   2026-12-13): VDR reads ahead into a 2.5 MB ring buffer (`PLAYERBUFSIZE`), about 18 HD
   I-frames of 160-250 KB. The 48 pictures before the end of the read came within 0.6 s; once
@@ -158,14 +194,103 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   rate, and pauses delivery now and then like a retransmission after loss. Keep its own
   socket buffers small (32 KB) and its queue bounded: the kernel's autotuned buffers (5 MB
   were seen) add far more buffering than a real link and change what VDR sees.
-- **On connect the server re-sends only part of an open menu** (whatever it redraws next).
-  vdr-sxfe gets the same; not a client problem.
+- **On connect xineliboutput re-sends only part of an open menu** (whatever VDR redraws
+  next). vdr-sxfe gets the same; not a client problem. Cause: `RefreshOsd()` on a new
+  client calls `cXinelibOsd::Refresh()`, which sends Close (refresh flag) and Size, then
+  `Flush()`; for a true-color OSD that renders only the dirty pixmaps
+  (`cOsd::RenderPixmaps()`), usually none. Palette OSDs are re-sent whole. The mpvfe
+  plugin keeps a copy of each true-color OSD and re-sends the changed area since it opened
+  (bench check `osd_reconnect`: the client joining shows the same picture as the one that
+  saw the menu open; xineliboutput: 26 % of the OSD differ). The mock does the same with
+  `--ext` and sends no picture without it.
 - **True-colour OSDs are partial updates.** VDR skins redraw only the changed lines (e.g. two
   menu lines when the cursor moves). ARGB commands paint into a per-window canvas of the OSD
   size, as xine's `osd_manager.c` does; Close (without REFRESH flag) drops the canvas, Size
   starts a new one with the next update. Palette commands (RLE, LUT8, HDMV) replace the window.
 - **VDR's stop-recording prompt ("Aufzeichnung beenden?") times out after ~10 s**: open and
   confirm it in one client run.
+- **VDR 2.8 live TV reaches xineliboutput clients without PAT/PMT** (measured on the test
+  VDR with 2.8.4 and xineliboutput 2.3.0, Das Erste HD, 2026-12-20: 15 s of stream dump
+  held only the video and AC-3 PIDs, no PID 0, no PMT, also not right after connecting; mpv
+  then found no video codec and played sound only). Cause from the sources: 2.6.9's
+  `cDevice::SetChannel()` launches the transfer control and sends `MsgChannelSwitch(n)`
+  before the main loop attaches it, so PAT/PMT came after the status message; 2.8.4
+  attaches first, and `cTransfer::Activate(true)` sends PAT/PMT once, during the attach.
+  xineliboutput's `ChannelSwitch(n)` → `SetTvMode()` → `Clear()` → `cXinelibServer::Clear()`
+  → `SetHeader(NULL, 0, true)` then wipes the PAT/PMT just received (and the queued data);
+  nobody sends them again, and clients connecting later get no header either. The
+  `docs/protocol.md` promise of PAT/PMT in the first frame does not hold there. A headless
+  client found the H.264 stream with `-o demuxer-lavf-analyzeduration=3 -o
+  demuxer-lavf-probesize=5000000` (video after 4-5 s); not a fix.
+
+### Writing an output plugin (found building `plugin/`)
+
+- **VDR's replay calls the device's `Poll()` only after the device refused data**
+  (`cDvbPlayer::Action`: `Sleep` is set when `PlayPes` returns 0). A device that accepts
+  everything is never polled, whatever `Poll()` would say: the first pacing in `Poll()` alone
+  left the SD progress display 3-6 s ahead. The play functions must refuse (return 0, or the
+  bytes taken so far) at the start of a video frame; xineliboutput does the same in
+  `PlayAny()` when its buffers are full.
+- **Recordings without video need their own frame boundary for flow control**: refusing only
+  at video PES starts left radio replays unthrottled: with a 20 min MP2 recording VDR handed
+  out the whole 31 MB within 30 s, the plugin queue overflowed (data dropped) and the plugin
+  closed the client. The device refuses at any audio PES start when there is no video PID,
+  and in `PlayAudio()` for PES recordings: then 16 MB are handed out (plugin queue, sockets,
+  the client's 8 MB buffer) and VDR waits. PACE does not apply: it counts video frames. The
+  plugin's SVDRP command `PLUG mpvfe STAT` shows the bytes handed out and dropped.
+- **`cDevice` has a virtual `Ready()`**, which VDR waits for at startup for every device. A
+  helper of that name in the device class returned false without clients and VDR never
+  finished starting.
+- **VDR 2.8's `cDevice::PlayTs()` parses PAT/PMT itself and does not hand them on**: the
+  device overrides `PlayTs()` to forward them (and keep them for clients connecting later).
+- **The first FastFwd is the fastest speed** (Setup `MultiSpeedMode` off, the default):
+  `TRICKSPEED -12 Backwards`, one frame per I-frame, so a recording with 1 s GOPs runs at
+  25x once the device takes pictures as fast as the client shows them. At the end VDR waits
+  for the device to drain, then **stops replay**; its resume point is then the start, and
+  Play replays from the beginning. Tests of trick play need room before the end.
+- **mpv's 3 held back trick pictures limit picture pacing**: with at most 4 pictures beyond
+  the one reported, a new trick stream showed nothing, the client ended it after 0.5 s
+  without data, reopened it with the next picture, and fast forward ran in bursts of 4. 8
+  pictures run smoothly.
+- **Interlaced HD broadcasts code pictures as two fields, one PES each** (PAFF; BBC Four HD,
+  1080i H.264: 50 PES a second, the second field 1800 ticks after the first). VDR's index
+  counts the pair as one frame and trick play hands out both in one `PlayTs()` call. PACE
+  counted PES, so 8 "pictures" were 4, and it refused data at the second field's PES start:
+  the client got the first field, ended the stream after 0.5 s without data, and the next
+  stream began with the second field alone ("non-existing PPS 0 referenced", "Error while
+  decoding frame", then mpv's "Cannot seek in this stream" while it looked for a last frame
+  to show). Fast forward showed about 6 pictures a second, jerky. The plugin now counts a
+  PES within 50 ms of the previous one as the same picture (as the client's `TsRetimer`
+  groups them) and never refuses in the middle of a picture: 28 pictures a second, no
+  errors. No encoder at hand writes field pictures; the bench's FIELDS recording gets the
+  same PES layout from two slices per picture (`testbench/vdr/split_slices.py`).
+- **A client that joins a paused replay gets no data until Play**: VDR is frozen and sends
+  nothing, so the joining client shows the OSD but no picture. With mpvfe, Play then sent
+  it nothing either: the clock still counted the data handed to the client that had left
+  (up to PACE's 3 s), the new client could not report a picture without data, and PACE held
+  VDR back for good. The clock now starts afresh when the CLOCK client changes, keeping the
+  last position for VDR until the new client reports. VDR goes on from what it read last,
+  so the new client starts after the paused picture: +4 s with VDR 2.8.4, +8 s with 2.6.9,
+  although `cDvbPlayer::Play()` and `Pause()` are the same in both (cause not settled).
+- **With CLOCK, resume after trick play is exact**: VDR resumes at the frame nearest to the
+  position the plugin answers, and that is the picture the client last reported (measured
+  0.0 s off after FastFwd and FastRew, SD and HD, VDR 2.6.9 and 2.8.4).
+- **xine frontends (vdr-sxfe, vdr-fbfe) need `MASTER 1` in replay**: it sets their fixed
+  clock. Without it they tune their clock to their buffer fill in replay as in live TV
+  (`adjust_scr_speed`, also in a paused replay, where it logs `vdr_adjust_realtime_speed:
+  assertion failed: this->is_paused is true`). xineliboutput sends it to the first TCP
+  client and `MASTER 0` when that changes; mpvfe to the CLOCK client, else the first ready
+  one. A second xine frontend next to the master tunes its clock in both plugins.
+- **Skins ask `CanHandleAreas()` for 32 bpp and fall back to a palette** (LCARS): accepting
+  32 bpp whenever `ProvidesTrueColor()` says no gave vdr-fbfe a true color OSD it cannot
+  show (`ARGB overlay not supported by video driver`, then `invalid parameter in control
+  message OSDCMD` and `OSD_Close(0): non-existing OSD`). Both must give the same answer.
+- **An OSD opened while no client is connected is true color** (mpvfe says yes then, for
+  skins that choose once; xineliboutput says no), and VDR does not reopen it when a client
+  connects: VDR's channel display at startup is one. A client without ARGB overlays that
+  connects while it is open gets it reduced to 256 colors (`src/core/quantize.cpp`).
+  vdr-fbfe with `--video=none` and xine drivers without ARGB layers announce no
+  `INFO ARGBOSD`.
 
 ## mpv, libmpv and ffmpeg
 
@@ -183,6 +308,18 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
 - **`time-pos` is 0 until the first picture of a new stream is shown.** Answering GETSTC with it
   sends VDR to position 0 (resume point, progress). `MpvPlayer::stc()` returns -1 until
   `MPV_EVENT_PLAYBACK_RESTART`, and the session then repeats the last position it reported.
+- **A position of the old stream must never go out under the new generation.** Two races
+  did that right after a DISCARD: `Session::clock_line` read mpv's position outside its lock
+  and named it with the generation of a DISCARD handled meanwhile; and a
+  `MPV_EVENT_PLAYBACK_RESTART` of the old stream (TRICKSPEED 1 changes its audio track just
+  before the DISCARD) set "shown" after the switch. The mpvfe plugin then took the client
+  for seconds behind and PACE held VDR back: against the real VDR, 1 Play in 10-20 after
+  fast forward or rewind stood 1-4 s without a picture (VDR handed out 130-250 KB in that
+  time, 10 MB otherwise). The session now drops a position read across a generation
+  change, and a playback restart counts only after the `START_FILE` of the last
+  `loadfile` (its playlist entry from the command reply): 28 of 28 Plays then showed the
+  first picture within 0.1 s. The bench's synthetic recordings hit it rarely (2 early
+  reports in 27 Plays, no stall).
 - **Slow I-frame trickles stall mpv** in several independent ways, each one found in turn:
   - lavf probes for `analyzeduration` of stream time, i.e. ~12 pictures: use 0.05 s;
   - frame threading delays the first output by one picture per thread: one thread;
@@ -266,6 +403,21 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   follows the picture (or after 0.5 s without data); mpv shows the first of the three
   copies and drops the others ("Invalid video timestamp", same PTS).
 
+- **glibc's malloc arenas made the client grow with zapping** (container soak, VDR 2.6,
+  2026-12-23): glibc gives allocating threads their own arena, up to 8 per core, and mpv
+  starts new demuxer and decoder threads for every stream. Memory freed in one arena was
+  not reused by the next stream's threads: two clients grew by 112 MB in 30 min of channel
+  switches, replay and trick play (17 rounds), about 10 MB per round. LeakSanitizer found
+  nothing at exit. The client now sets `M_ARENA_MAX` to 2 at startup (unless
+  `MALLOC_ARENA_MAX` is set): 23 MB in the same 30 min, 14-19 MB on VDR 2.8 and flat for
+  the last half. One arena gave about the same. `-v` logs the heap in use against what
+  malloc holds every 60 s (`memory: heap in use`). A stream that makes no sense (SD and
+  HD packets interleaved on the same PIDs, as the iptv bench sent after the PC resumed
+  from suspend) costs more: the heap levelled off at 112-117 MB, RSS rose from 249 to
+  272 MB in 4 min, slower each minute (mock, 2026-12-24). The demuxer held nothing
+  (cache 0 s): decoder state. The soak allows 40 MB after its first round; a PC that
+  suspends during it spoils the run (the iptv senders catch up at full speed).
+
 ## Window and desktop
 
 - **mpv keeps the cursor visible over an input section's mouse area**: a section enabled by
@@ -305,8 +457,36 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   `@executable_path/libs/` twice and dyld refuses to load it ("duplicate LC_RPATH"). The
   CI package step keeps one, adds `/usr/lib/swift` back and re-signs; running the packaged
   binary (`--version`) in CI is what catches a bundle that does not load.
+- **Debian VDR plugin packages**: plugins load from `/etc/vdr/conf.d/*.conf`, on Debian
+  symlinks to `/etc/vdr/conf.avail/<plugin>.conf`; VDR's `args.c` takes only names ending
+  in `.conf` and skips lines starting with `#`, so renaming a link to `.off` disables a
+  plugin. `dh --with vdrplugin` (vdr-dev) adds the `vdr-abi-<version>` dependency (apt
+  installs the package only next to that exact VDR build: `vdr-abi-2.8.4-fnu0` for
+  vdr-portal's 2.8.4; VDR itself checks only the API version, 14)
+  and enables the plugin on its first install via `debian/<pkg>.vdrargs`, unless the entry
+  there says `DISABLED`. mpvfe uses that: it takes xineliboutput's port, so enabling it
+  next to xineliboutput would break VDR's output after an `apt install`. `vdr` has no
+  option to point at another args directory; test a plugin's options with
+  `vdr -L <dir> -P "mpvfe ..." -V`.
 
 ## Testing
+
+- **Live TV in the container without DVB hardware**: the iptv plugin's EXT protocol runs a
+  script per channel (`<resource dir>/plugins/iptv/<script> <A> <udp port>`) that sends a
+  TS over UDP; `ffmpeg -re -stream_loop -1 -c copy` loops a generated recording in real
+  time (`testbench/vdr/livetv.sh`). Its FILE protocol reads with a fixed delay and is not
+  paced. Debian 13 has no iptv package for VDR 2.6: vdr-portal's source package builds
+  against 2.6.9 too.
+- **iptv's EXT script can run twice for one tuning** (VDR 2.6): two senders on one UDP port
+  interleave two streams and the client plays at half speed. `livetv.sh` keeps one sender
+  per port. Seen in the bench, not on a real server: after a live start on VDR 2.6 the
+  client sometimes holds the first picture up to about 1 s while its buffer grows from 0.3
+  to 1 s, then runs in real time (open, client side).
+- **vdr-fbfe runs headless** with `--video=none --audio=none --nokbd` (it only complains
+  about `/dev/tty`); vdr-sxfe needs an X server even with `--video=none`. Both use the same
+  protocol code (libxine2-xvdr), so vdr-fbfe stands in for vdr-sxfe in the bench. It
+  cannot show ARGB OSDs. VDR's resume file reads `I 899` (frames) after Stop, 10 s
+  (RESUMEBACKUP) before the position the device reported.
 
 - **Before blaming the client for picture distortions in a replay, read the recording's
   `info` file**: VDR 2.6 stores the stream errors it counted while recording as `O <n>`.
@@ -329,13 +509,91 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   for the position like VDR's progress display. A mock that started trick play at its send
   position made a correct client fail; a mock that stopped sending at the first frame made a
   fix pass that never triggered on the real VDR.
+- **A progress poll in flight at a key leaked an old position** (xineliboutput, slow link,
+  fixed 2026-12-23): the progress display's GETSTC was answered by a pushed line, the
+  client's own answer to it left after the key and reached VDR after the flush, where VDR
+  2.8's last mark polling took it and paused at the old picture (about 1 run in 4 of
+  `mark jump (slow link)`). xineliboutput takes any `STC` line that arrives after its
+  request (`cStcFuture`: `Reset()`, then the first `Set()`), and on a timeout (300 ms) VDR
+  gets -1, so answers cannot simply be dropped. The client now times the round trip (CONFIG
+  to the first reply) and holds the answer to a request that arrives within a round trip of
+  a key while lines were pushed up to it: it goes out after the flush with the position
+  after it (`Session::answered_by_push`). A request VDR sends after reading the key (Empty()
+  asks before flushing) arrives only VDR's key handling, a few ms, later: in the mock both
+  kinds came 36-41 ms after a key with a 40.7 ms round trip, so no threshold separates them.
+  Answering one too many can freeze replay, holding one too many costs time: the threshold
+  is a bit above the round trip, and one held answer goes out without a flush a round trip
+  plus 100 ms after the key. 30 of 30 runs passed (3 of 12 failed before); the mark jump
+  over the slow link now waits about 100 ms longer. Only a DISCARD counts as the flush: a
+  stream the client reopens itself (after a still picture) releases nothing, and held
+  answers are dropped 1 s after the key if no flush came. CLOCK has no such race. VDR runs key
+  handling and the progress display in its main thread, one after the other; the mock does
+  the same (`MockVdr.main`).
+- **The mock speaks both servers**: `--ext` makes it the mpvfe plugin for the position
+  (CLOCK reports, answers from them, no GETSTC). The checks were seen to fail with
+  `--no-server-ext` and with a client that kept generation 0 after a flush (no current
+  report in trick play; Play at the last mark never paused). The container bench is the
+  reference for both plugins; the mock covers what a container cannot (live TV, slow links,
+  timing on demand).
 - **Stale generated media hides changes**: the integration test regenerates media when
   `gen_media.sh` changes.
 - **Only one frontend may be connected for position/resume measurements** (see GETSTC above).
+- **A real VDR runs in a container for tests** (`testbench/vdr/`): Debian 13 with Debian's
+  VDR 2.6.9 or 2.8 from apt.vdr-portal.de (keyring `vdr-portal-archive-keyring.gpg`, sources
+  `vdr-portal-trixie-stable.sources`), the xineliboutput server built from the Debian source
+  package (2.3.0-2 from trixie for 2.6, 2.3.0-4 from experimental for 2.8, which carries the
+  2.8 rebuild) with `./configure --disable-libxine --disable-x11 ...` so only the server
+  plugin is built. In the deb-src entries `Signed-By` must name the same file apt already
+  uses for Debian (`debian-archive-keyring.pgp`), else apt refuses "conflicting values".
+  VDR's `-u vdr` fails in rootless podman (`cap_set_proc`); `setpriv --reuid=vdr` instead.
+  `LANG=C.UTF-8`, else SVDRP returns titles in an 8-bit charset. Without DVB hardware the
+  plugin (`--local=none --primary`) is the only device and replays work; live TV does not.
+- **Generated recordings need PAT/PMT right before every video frame**, as VDR's recorder
+  writes them: `vdr --genindex` starts each frame at the PAT, and ffmpeg's timed PAT/PMT
+  falling in the middle of a PES left index entries whose bytes hold no PTS (VDR stores -1
+  for them). ffmpeg: `-mpegts_flags +pat_pmt_at_frames`.
+- **One fresh VDR per real-VDR check**: after `HITK Stop` VDR returns to the recordings menu
+  with the last recording selected, and the next check's Ok replayed it (SD pictures in the
+  HD check, 70 s ahead). Each check also removes the resume files before VDR starts.
+- **Read VDR's replay progress from the bar, not from the digits**: in the default LCARS
+  skin at 720x576 the played part is `cc99cc` and the rest `cccccc`; the bar spans about
+  470 px, 0.26 s per pixel for a 2 min recording.
 - **Timing based checks need margin and repeats**: run the integration test several times after
   timing related changes.
 - **A test replay changes the recording's resume point** (and VDR remembers it); start test
   replays at an explicit position.
+- **Without CLOCK a test cannot know which trick picture is on screen**: the newest one
+  received is up to 3 pictures ahead with pacing, and with xineliboutput's unpaced queue up
+  to the whole rest of the recording (FastRew from 1:40 had received the start within 1.5 s).
+  For MPEG-2, xineliboutput sends `TRICKSPEED -12` without `Backwards`: the client plays the
+  I-frames as a stream at 12x and logs no trick pictures at all. The resume checks compare
+  with the last `CLOCK` line and are known failures with xineliboutput.
+- **Unpaced, VDR 2.6.9 ends a low-bitrate replay early**: xineliboutput, SD at 1 Mbit/s
+  played from 1:00 of a 2:00 recording: the remaining 7.5 MB fit into the plugin queue and
+  the client buffer, VDR reached the end of the file within seconds, polled the position
+  54000 times there, and ended replay (`DISCARD`, picture gone) with about a minute still
+  buffered; the following Play restarted near the end. VDR 2.8.4 played to the end. Not seen
+  with broadcast bitrates; radio recordings (a few hundred kbit/s) may be affected. The mpvfe
+  plugin's PACE keeps VDR 3 s ahead, so it reaches the end only when the picture does.
+- **The progress check needs the recording's true start PTS** (ffprobe `start_time`): "first
+  status position minus the start offset" was 1.1 s off, as replay starts at the I-frame
+  before the requested time.
+
+- **The iptv plugin delivers the old channel for up to 2 s after a switch** (container,
+  VDR 2.6, `livetv.sh`, 60 switches between the SD and HD channel every 3 s): the new
+  channel's PAT/PMT came first, then the old channel's video under it (the H.264 decoder got
+  MPEG-2 and the reverse), then VDR flushed again and the right data followed. A sender of
+  the other channel that survived its switch caused most of it (13 of 78 streams, 6 after
+  `livetv.sh` always stops it); the rest is about 88 KB left over in the UDP path, once
+  1.9 s. Bench only: a DVB tuner does not deliver the old transponder. mpv then logs errors
+  ("Cannot seek in this stream" at the end of a stream without a decodable picture), so the
+  soak counts mpv's errors but fails only on the client's own.
+
+- **Run one container bench at a time**: with the 2.6 and 2.8 benches in parallel (20 cores),
+  `mixed_live` failed on both versions and plugins, its HD picture at 73 % of real time
+  (vdr-mpvfe and vdr-fbfe decoding in software in each container); alone they pass. The
+  client's CPU time is the same with 2 malloc arenas as with glibc's default (6.2-6.6 s of
+  user time per 30 s of HD, mock).
 
 ## Debugging techniques that worked
 

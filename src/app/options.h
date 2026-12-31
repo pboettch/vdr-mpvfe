@@ -25,6 +25,7 @@ struct Options {
   KeyMode     keymode = KeyMode::XKeySym;
   bool        hotkeys = true;  // F11 / double click: fullscreen, Esc / Ctrl+Q: quit
   bool        reconnect = true;
+  bool        server_ext = true;  // ask a mpvfe server for its extensions
   bool        use_mpv_config = false;
   int         verbose = 0;
   std::vector<std::pair<std::string, std::string>> mpv_options;

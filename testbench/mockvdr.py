@@ -20,6 +20,13 @@ Keys (XKeySym names as sent by vdr-sxfe / vdr-mpvfe, or direct VDR keys):
     9               jump to the next cut mark (--last-mark): a still picture,
                     as with VDR's default "Pause on mark jump"
 Every received message is logged as a JSON line (--log) for automated tests.
+
+--ext behaves like the mpvfe server plugin (plugin/, docs/server-plugin.md)
+instead of xineliboutput: the greeting offers EXT, a client asking for
+CLOCK reports its picture, and position requests are answered from those
+reports, without GETSTC (PACE is not offered), and a client that connects
+while an OSD is open gets all of it (without --ext: none of it, as
+xineliboutput sends only what a true color OSD redraws next).
 """
 
 import argparse
@@ -39,6 +46,11 @@ except ImportError:  # OSD drawing needs Pillow
     Image = None
 
 GREETING = "VDR-2.6.9 xineliboutput-2.3.0 OSDSTREAM READY"
+GREETING_EXT = "VDR-2.6.9 xineliboutput-2.3.0 mpvfe-mock OSDSTREAM READY EXT"
+
+# The mpvfe plugin's answer before the first picture of a stream is shown:
+# this far before the first frame handed out (StreamClock::kBeforeFirst)
+BEFORE_FIRST = 2 * 90000
 
 # Fast rewind into the start of a recording: when VDR reads the first frame,
 # this many pictures are still in its buffer. They get out at DRIP_BYTES per
@@ -212,6 +224,7 @@ class Client:
         self.lock = threading.Lock()
         self.config_ok = False
         self.argb = False
+        self.ext_clock = False  # --ext: the client reports its picture (CLOCK)
 
     def send(self, line):
         self.send_raw((line + "\r\n").encode())
@@ -269,6 +282,15 @@ class MockVdr:
         self.drip_pos = 0
         self.stc_event = threading.Event()
         self.last_stc = None
+        # VDR's main thread: key actions and the progress display's position
+        # requests run one after the other, never interleaved
+        self.main = threading.RLock()
+        # --ext (mpvfe plugin): the stream generation is the position of
+        # the last DISCARD; CLOCK reports of other generations are dropped
+        self.gen = 0
+        self.clock = None         # (pts, speed in 1/1000, monotonic time) of this generation
+        self.clock_last = None    # position at the last flush
+        self.gen_first_pts = None  # first video frame handed out since the flush
         self.poll_until = 0
         # replay positioning (cDvbPlayer): cPtsIndex holds the frames handed
         # to the device since the last Empty(), as (32 bit PTS, keyframe);
@@ -313,6 +335,8 @@ class MockVdr:
                 f.write(str(port))
         threading.Thread(target=self.streamer, daemon=True).start()
         threading.Thread(target=self.osd_timer, daemon=True).start()
+        if self.args.drop_after:
+            threading.Thread(target=self.drop_clients, daemon=True).start()
         if self.args.progress_poll_ms:
             threading.Thread(target=self.progress_poller, daemon=True).start()
         while not self.stop:
@@ -329,7 +353,7 @@ class MockVdr:
                 self.next_id += 1
                 c = Client(cid, sock, addr)
                 self.clients[cid] = c
-            c.send(GREETING)
+            c.send(GREETING_EXT if self.args.ext else GREETING)
             c.send("CLIENT-ID %d" % cid)
             self.event("control", client=cid, addr=addr[0])
             self.control_loop(c, f)
@@ -395,7 +419,7 @@ class MockVdr:
     def control_line(self, c, line):
         """Handles one control line; False on CLOSE."""
         line = line.decode(errors="replace").rstrip("\r\n")
-        if not line.startswith("STC "):
+        if not line.startswith(("STC ", "CLOCK ")):
             self.event("recv", client=c.id, line=line)
         if line == "CONFIG":
             for l in CONFIG_LINES:
@@ -404,8 +428,30 @@ class MockVdr:
                 if l.startswith("TRICKSPEED"):
                     l = "TRICKSPEED %d" % (0 if self.paused else -1)
                 c.send(l)
+            if c.ext_clock:
+                c.send("CLOCKGEN %d" % self.gen)
             c.config_ok = True
-            self.refresh_osd(c)
+            # A client that connects while an OSD is open: xineliboutput
+            # re-sends only the dirty pixmaps of a true color OSD (usually
+            # none: Close with the refresh flag and Size, no picture), the
+            # mpvfe plugin all of it.
+            self.refresh_osd(c, picture=self.args.ext)
+        elif line == "EXT" or line.startswith("EXT "):
+            on = []
+            if self.args.ext and "CLOCK" in line.split()[1:]:
+                c.ext_clock = True
+                on.append("CLOCK")
+            c.send(" ".join(["EXT"] + on))
+        elif line.startswith("CLOCK "):
+            try:
+                gen, pts, speed, age = (int(v) for v in line.split()[1:5])
+            except ValueError:
+                return True
+            with self.lock:
+                current = c.ext_clock and gen == self.gen
+                if current:
+                    self.clock = (pts, speed, time.monotonic() - age / 1e6)
+            self.event("clock", gen=gen, pts=pts, speed=speed, current=current)
         elif line.startswith("INFO ARGBOSD"):
             c.argb = True
         elif line.startswith("KEY "):
@@ -459,6 +505,12 @@ class MockVdr:
     def clear(self):
         """Like cXinelibThread::Clear(): DISCARD on control + data channel."""
         msg = "DISCARD %d 0" % self.pos
+        with self.lock:
+            if self.clock:
+                self.clock_last = self.clock_stc()
+            self.gen = self.pos
+            self.clock = None
+            self.gen_first_pts = None
         self.broadcast(msg)
         self.send_data(0xffffffffffffffff, (msg + "\r\n").encode() + b"\0", sid=0xff)
 
@@ -515,6 +567,8 @@ class MockVdr:
                 elif self.trick:
                     # one I-frame every 250 ms, in trick direction, no audio
                     data = ch.iframe(self.trick_idx)
+                    if self.gen_first_pts is None:
+                        self.gen_first_pts = ch.keyframes[self.trick_idx][0]
                     self.played.add(self.trick_idx)
                     self.send_data(self.pos, data)
                     self.pos += len(data)
@@ -546,6 +600,8 @@ class MockVdr:
                     for i, (kpts, koff) in enumerate(ch.keyframes):
                         if offset <= koff < offset + len(data):
                             self.pts_index.append((kpts & 0xffffffff, i))
+                            if self.gen_first_pts is None:
+                                self.gen_first_pts = kpts
                     offset += len(data)
                     self.offset = offset
                     apids = ch.audio_pids
@@ -609,6 +665,15 @@ class MockVdr:
         "XKeySym 9": "9", "9": "9",
     }
 
+    def in_main(self, fn, *args):
+        """Runs a key action as VDR's main thread does, after the progress
+        display's position request in progress, and not on the control
+        reading thread (it may wait for an STC line)."""
+        def run():
+            with self.main:
+                fn(*args)
+        threading.Thread(target=run, daemon=True).start()
+
     def on_key(self, key):
         k = self.KEYS.get(key)
         self.event("key", key=key, vdr=k)
@@ -629,24 +694,20 @@ class MockVdr:
         elif k == "Channel-":
             self.switch_channel(-1)
         elif k == "Pause" and self.still:
-            threading.Thread(target=self.play, daemon=True).start()  # Pause() = Play()
+            self.in_main(self.play)  # Pause() = Play()
         elif k == "Pause":
             self.toggle_pause()
         elif k in ("FastFwd", "FastRew"):
-            # asks the client for its STC: not on this (control reading) thread
-            threading.Thread(target=self.start_trick, daemon=True,
-                             args=(1 if k == "FastFwd" else -1,)).start()
+            self.in_main(self.start_trick, 1 if k == "FastFwd" else -1)
         elif k == "Play" and self.trick:
-            threading.Thread(target=self.resume_play, daemon=True).start()
+            self.in_main(self.resume_play)
         elif k == "Play" and (self.still or self.paused):
-            threading.Thread(target=self.play, daemon=True).start()
+            self.in_main(self.play)
         elif k in ("1", "3", "Green", "Yellow") and not self.trick:
-            # VDR's main thread asks the STC: not on this thread
             fn = self.mark_move if k in ("1", "3") else self.skip_seconds
-            threading.Thread(target=fn, daemon=True,
-                             args=(-1 if k in ("1", "Green") else 1,)).start()
+            self.in_main(fn, -1 if k in ("1", "Green") else 1)
         elif k == "9" and not self.trick:
-            threading.Thread(target=self.mark_jump, daemon=True).start()
+            self.in_main(self.mark_jump)
         elif k == "Audio":
             self.next_audio()
         elif k == "Info":
@@ -657,13 +718,43 @@ class MockVdr:
     def progress_poller(self):
         """--progress-poll-ms: VDR's replay progress display asks for the
         position about every 100 ms while it is shown (GetFrameNumber), from
-        another thread than the player, sharing the plugin's one STC future."""
+        another thread than the player, sharing the plugin's one STC future.
+        It runs in VDR's main thread (cReplayControl::ShowProgress), so a
+        key is handled only after the answer, never while one is on its way."""
         while not self.stop:
             time.sleep(self.args.progress_poll_ms / 1000.0)
             if any(c.config_ok for c in list(self.clients.values())):
-                self.get_stc(0.3)
+                with self.main:
+                    self.get_stc(0.3)
+
+    def clock_stc(self):
+        """--ext: the mpvfe plugin's GetSTC() (StreamClock::stc): the last
+        report of this generation, extrapolated by its speed except in
+        I-frame trick play and still mode; before the first report the
+        first frame handed out (2 s before it outside I-frame mode), else
+        the position at the flush minus 2 s."""
+        with self.lock:
+            iframes = bool(self.trick or self.still)
+            if self.clock:
+                pts, speed, t = self.clock
+                if speed > 0 and not iframes:
+                    pts += int((time.monotonic() - t) * 90 * speed)
+                return pts & 0x1ffffffff
+            if self.gen_first_pts is not None:
+                return (self.gen_first_pts - (0 if iframes else BEFORE_FIRST)) & 0x1ffffffff
+            if self.clock_last is not None:
+                return (self.clock_last - BEFORE_FIRST) & 0x1ffffffff
+            return None
 
     def get_stc(self, timeout=1.0):
+        if self.args.ext and any(c.ext_clock and c.config_ok
+                                 for c in list(self.clients.values())):
+            # answered on the server, no round trip
+            v = self.clock_stc()
+            self.last_stc = v
+            self.event("stc", value=v, trick=self.trick, source="clock")
+            return v
+        self.event("getstc")
         self.stc_event.clear()
         self.broadcast("GETSTC")
         if not self.stc_event.wait(timeout):
@@ -837,6 +928,8 @@ class MockVdr:
         self.broadcast("STILL 1")
         self.broadcast("SYNC")
         frame = ch.header + ch.iframe(idx)
+        if self.gen_first_pts is None:
+            self.gen_first_pts = ch.keyframes[idx][0]
         for _ in range(3):
             self.send_data(self.pos, frame)
             self.pos += len(frame)
@@ -896,13 +989,26 @@ class MockVdr:
             pid = ch.audio_pids[self.audio_idx % len(ch.audio_pids)] if ch.audio_pids else None
         self.event("audio", pid=pid)
 
+    def drop_clients(self):
+        """--drop-after: close every connection once, like a lost link."""
+        time.sleep(self.args.drop_after)
+        with self.lock:
+            clients = list(self.clients.values())
+        self.event("drop", clients=[c.id for c in clients])
+        for c in clients:
+            for s in (c.ctrl, c.data):
+                try:
+                    s and s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
     # ---------------------------------------------------------- OSD
     def osd_timer(self):
         shown = False
         while not self.stop:
             # VDR's replay display asks for the position all the time
             if self.trick or time.time() < self.poll_until:
-                threading.Thread(target=self.get_stc, daemon=True).start()
+                self.in_main(self.get_stc)
             vis = time.time() < self.info_until
             if shown and not vis:
                 self.refresh_osd()
@@ -951,7 +1057,7 @@ class MockVdr:
             wins.append((2, 84, 560, img))
         return wins
 
-    def refresh_osd(self, only=None):
+    def refresh_osd(self, only=None, picture=True):
         wins = self.render_windows()
         with self.lock:
             targets = [only] if only else [c for c in self.clients.values() if c.config_ok]
@@ -960,7 +1066,9 @@ class MockVdr:
             for wnd in (1, 2):
                 if wnd not in [w[0] for w in wins]:
                     msgs.append(b"OSDCMD\r\n" + osd_header(OSD_Close, wnd=wnd))
-            for wnd, x, y, img in wins:
+                elif not picture:
+                    msgs.append(b"OSDCMD\r\n" + osd_header(OSD_Close, wnd=wnd, flags=0x02))
+            for wnd, x, y, img in (wins if picture else []):
                 px = [(a << 24) | (r << 16) | (g << 8) | b for (r, g, b, a) in img.getdata()]
                 data, num = encode_argb_rle(px, img.width, img.height)
                 msgs.append(b"OSDCMD\r\n" + osd_header(
@@ -968,7 +1076,7 @@ class MockVdr:
                     datalen=len(data), num_rle=num, has_data=True, flags=0x10) + data)
             msgs.append(b"OSDCMD\r\n" + osd_header(OSD_Commit))
             c.send_raw(b"".join(msgs))
-        self.event("osd", windows=[w[0] for w in wins])
+        self.event("osd", windows=[w[0] for w in wins] if picture else [])
 
 
 def main():
@@ -995,6 +1103,11 @@ def main():
     ap.add_argument("--read-ahead", type=float, default=0.0,
                     help="seconds of stream sent at once after a jump, as VDR does in "
                          "replay (it hands frames out as fast as the client takes them)")
+    ap.add_argument("--drop-after", type=float, default=0.0,
+                    help="close every client connection once after S seconds")
+    ap.add_argument("--ext", action="store_true",
+                    help="offer the mpvfe plugin's CLOCK extension and answer position "
+                         "requests from the client's reports instead of GETSTC")
     ap.add_argument("--skip", type=float, default=15.0,
                     help="skip distance of keys 1/3 and Green/Yellow in seconds")
     args = ap.parse_args()

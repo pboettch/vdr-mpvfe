@@ -19,10 +19,28 @@ test against a real VDR.
   (`SilentAudio`), key mapping. Fully unit tested.
 - `src/net` — sockets, control/data connections, LAN discovery.
 - `src/app` — libmpv player (`MpvPlayer`, stream callback `vdrfe://<generation>`), options, main.
+- `plugin/` — the mpvfe VDR server plugin (replaces xineliboutput's server side; design,
+  extensions CLOCK/PACE and measurements in `docs/server-plugin.md`). VDR template Makefile,
+  built and tested in the container (`VDRFE_PLUGIN=mpvfe testbench/vdr/run.sh 2.8`).
+  `plugin/clock.cpp` has no VDR headers and is unit tested with the client's tests; the
+  OSD encoders come from `src/core`.
 - `tests/` — unit tests (`minitest.h`, `build/vdrfe_tests [filter]`).
 - `testbench/` — `mockvdr.py` (mock xineliboutput server), `run_integration.py` (end-to-end test
-  of the headless client against it), `gen_media.sh` (test channels).
+  of the headless client against it), `gen_media.sh` (test channels), `run_vdr_tests.py`
+  (headless client against a real VDR, in the container).
+- `testbench/vdr/` — container with a real VDR (2.6.9 or 2.8) and the xineliboutput server:
+  `Containerfile`, `run.sh` (host entry point), `make_recordings.sh`, `start_vdr.sh`, `svdrp.py`,
+  `livetv.sh` (live TV: the iptv plugin plays the SD/HD recordings as channels 2 and 3),
+  `ts2pes.py` (the SD recording as a PES recording of VDR before 1.7), `split_slices.py`
+  (the FIELDS recording: every picture in two PES, as interlaced HD coded in fields).
+  vdr-fbfe (headless `--video=none`) stands in for vdr-sxfe.
 - `tools/` — debugging helpers (see below).
+- `VERSION` — the release, read by CMake and `plugin/Makefile`; `CHANGELOG.md` per release
+  (tags `vX.Y.Z`). A release also gets a `debian/changelog` entry (`X.Y.Z-1`).
+- `debian/` — Debian package `vdr-plugin-mpvfe` only (the client is not packaged yet;
+  installed disabled, see `README.Debian`): `dpkg-buildpackage -b -us -uc` on a machine
+  with `vdr-dev` of the target VDR (the package depends on that VDR's `vdr-abi-*`). The
+  build runs the unit tests (CMake without the client).
 
 ## Build and test
 
@@ -37,6 +55,12 @@ ASAN_OPTIONS=detect_leaks=0 python3 -I testbench/run_integration.py build-asan/v
 The integration test needs Python 3, Pillow and ffmpeg. It regenerates `build/testmedia` when
 `gen_media.sh` changes (stamp file). `VDRFE_ARGS="--hwdec=no"` passes extra client options. Run
 it a few times after timing related changes: it measures positions with about 1 s of margin.
+
+Real VDR in a container (podman or docker, a few minutes the first time):
+`testbench/vdr/run.sh 2.8` and `testbench/vdr/run.sh 2.6`, optionally with check names.
+Known server-side failures are listed per plugin in `KNOWN_BY_PLUGIN` of `run_vdr_tests.py`;
+a check that starts to pass says so, then remove it there. Run it after stream, position or
+OSD changes, with both plugins (`VDRFE_PLUGIN=mpvfe`) after plugin or `CLOCK` changes.
 
 Before calling work done: unit tests, integration test and the sanitizer build all pass.
 
@@ -63,12 +87,16 @@ Before calling work done: unit tests, integration test and the sanitizer build a
 
 ## Debugging aids
 
-- `-v` debug, `-vv` protocol trace and mpv log, including `trick picture N: pts orig -> fake` lines and
+- `-v` debug (also the heap in use every 60 s), `-vv` protocol trace and mpv log, including `trick picture N: pts orig -> fake` lines and
   every `GETSTC`/`STC`.
 - `--vo=null --ao=null` headless, `--exit-after S`, `--script-keys "sleep:1500,m,DOWN,ENTER"`,
   `--keys=vdr` (VDR key names: FORWARD -> FastFwd, PLAY, STOP, digits, ...).
 - `--osd-dump DIR` writes every composed OSD as PPM; `--stream-dump DIR` writes the stream as
   handed to mpv, one `gen-N.ts` per flush (after retiming).
+- `VDRFE_PLUGIN_ARGS=--pace=0` passes options to the mpvfe plugin in the container;
+  `PLUG mpvfe STAT` (SVDRP) shows bytes handed out, dropped data and the clients.
+- A failed `testbench/vdr/run.sh` keeps the client log of every check in
+  `build-vdrfe-vdrXX/logs/`; CI uploads them as the artifact `vdr-logs-<vdr>-<plugin>`.
 - SVDRP (port 6419) to drive and check the server: `PLAY <n> [hh:mm:ss|begin]`, `CHAN`, `LSTR`,
   `LSTR <n>` (info, `X 1` = MPEG-2, `X 5` = H.264), `LSTT`, `HITK <key>`.
 - `tools/vdr_ptsindex.py` (run on the VDR machine, read-only) lists the keyframes of a recording
@@ -78,4 +106,5 @@ Before calling work done: unit tests, integration test and the sanitizer build a
   (`cPtsIndex`, `Empty`, `Action`), xineliboutput `frontend_svr.c`, `device.c`. VDR 2.8
   changed `dvbplayer.c` (per-frame GETSTC before the last mark); sources.debian.org has it.
 - Mock options for server behaviour: `--rtt-ms 40` (slow link), `--last-mark S` (VDR 2.8
-  "Pause at last mark" polling).
+  "Pause at last mark" polling), `--ext` (the mpvfe plugin: CLOCK reports instead of
+  GETSTC, positions answered as `plugin/clock.cpp` does).

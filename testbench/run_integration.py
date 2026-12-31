@@ -25,6 +25,10 @@ the mock server, drives it with scripted key presses and checks the result:
   * replay with a last cut mark (VDR 2.8, "Pause at last mark"): key 9
     jumps to the mark (still picture), Play pauses there again with the
     mark's picture on screen
+  * with the mpvfe plugin's extensions (mock --ext): the client reports
+    its picture (CLOCK, named by the last DISCARD), the server asks
+    nothing (no GETSTC), and replay resumes after fast forward/rewind at
+    the reported picture; the last mark checks again over a slow link
   * fullscreen on Xvfb: the mouse pointer is hidden after a second
   * Escape closes the client (as vdr-sxfe); with --no-hotkeys it goes to VDR
 
@@ -32,6 +36,7 @@ Usage: run_integration.py <vdr-mpvfe binary> [media dir]
 """
 
 import ctypes.util
+import glob
 import hashlib
 import json
 import os
@@ -116,16 +121,19 @@ def check_rewind_to_start(client, media, work):
           (waited, p["reason"], p["idx"], resume[0]["pts"] if resume else None))
 
 
-def check_last_mark_slow_link(client, media, work):
+def check_last_mark_slow_link(client, media, work, ext=False):
     """VDR 2.8 with "Pause at last mark" asks for the position once per frame
     from reading the last mark's frame until it is shown. Over a link with
     40 ms round trip time that halves the replay speed, unless the client
     answers ahead of time (vdr-portal.de thread 137590, 2026-11)."""
-    mock, port, mock_log = start_mock(media, work, "last-mark",
-                                      ["--rtt-ms", "40", "--last-mark", "12"])
+    name = "last-mark-ext" if ext else "last-mark"
+    mock, port, mock_log = start_mock(media, work, name,
+                                      ["--rtt-ms", "40", "--last-mark", "12"] +
+                                      (["--ext"] if ext else []))
+    what = "last mark" + (" (CLOCK)" if ext else "")
     try:
         global CLIENT_LOG
-        CLIENT_LOG = os.path.join(work, "last-mark-client.log")
+        CLIENT_LOG = os.path.join(work, name + "-client.log")
         with open(CLIENT_LOG, "w") as log:
             rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
                                   "-vv", "--no-reconnect", "--exit-after", "24"]
@@ -135,21 +143,86 @@ def check_last_mark_slow_link(client, media, work):
         mock.terminate()
         mock.wait()
     if rc != 0:
-        fail("last mark: client exit code %d" % rc)
+        fail(what + ": client exit code %d" % rc)
     events = [json.loads(l) for l in open(mock_log)]
     armed = [e for e in events if e["ev"] == "mark_armed"]
     pause = [e for e in events if e["ev"] == "last_mark_pause"]
     if not armed:
-        fail("last mark: the mark was never read")
+        fail(what + ": the mark was never read")
     if not pause:
-        fail("last mark: replay never reached the mark")
+        fail(what + ": replay never reached the mark")
     p = pause[0]
     if p["rate"] < 0.85:
-        fail("last mark: replay ran at %.0f %% of real time while VDR polled the position "
+        fail(what + ": replay ran at %.0f %% of real time while VDR polled the position "
              "(%d polls in %.1f s for %.1f s of video)" %
              (100 * p["rate"], p["polls"], p["elapsed"], armed[0]["media_s"]))
-    print("last mark over a 40 ms link: %.1f s of video in %.1f s, %d polls, %.0f %% speed" %
+    if ext:
+        check_no_getstc(events, what)
+    print(what + " over a 40 ms link: %.1f s of video in %.1f s, %d polls, %.0f %% speed" %
           (armed[0]["media_s"], p["elapsed"], p["polls"], 100 * p["rate"]))
+
+
+def check_no_getstc(events, what):
+    """With CLOCK the server answers position requests itself."""
+    asked = [e for e in events if e["ev"] == "getstc"]
+    if asked:
+        fail(what + ": the server still sent GETSTC %d times" % len(asked))
+    clocks = [e for e in events if e["ev"] == "clock"]
+    if not [e for e in clocks if e["current"]]:
+        fail(what + ": no CLOCK report of the current stream: %s" % clocks[:3])
+
+
+def check_trick_clock(client, media, work):
+    """The mpvfe plugin's CLOCK extension (mock --ext): the client reports
+    the picture it shows, named by the stream position of the last
+    DISCARD, and the server resumes replay after fast forward and fast
+    rewind at the frame nearest to that picture, without asking."""
+    mock, port, mock_log = start_mock(media, work, "trick-clock", ["--replay", "--ext"])
+    try:
+        global CLIENT_LOG
+        CLIENT_LOG = os.path.join(work, "trick-clock-client.log")
+        with open(CLIENT_LOG, "w") as log:
+            rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
+                                  "-vv", "--no-reconnect", "--exit-after", "17",
+                                  "--script-keys", "sleep:5000,FORWARD,sleep:2500,PLAY,"
+                                  "sleep:2500,REWIND,sleep:2500,PLAY,sleep:3000"]
+                                 + os.environ.get("VDRFE_ARGS", "").split(),
+                                 stdout=log, stderr=subprocess.STDOUT, timeout=60)
+    finally:
+        mock.terminate()
+        mock.wait()
+    if rc != 0:
+        fail("trick play (CLOCK): client exit code %d" % rc)
+    lines = open(CLIENT_LOG, errors="replace").read()
+    if "server extensions: CLOCK" not in lines:
+        fail("trick play (CLOCK): the client did not ask for the extension")
+    events = [json.loads(l) for l in open(mock_log)]
+    check_no_getstc(events, "trick play (CLOCK)")
+    tricks = [e for e in events if e["ev"] == "trick"]
+    resumes = [e for e in events if e["ev"] == "resume"]
+    if [e["direction"] for e in tricks] != [1, -1] or len(resumes) != 2:
+        fail("trick play (CLOCK): events %s / %s" % (tricks, resumes))
+    for trick, resume in zip(tricks, resumes):
+        name = "fast forward" if trick["direction"] > 0 else "fast rewind"
+        reports = [e for e in events if e["ev"] == "clock" and e["current"] and
+                   trick["t"] < e["t"] < resume["t"]]
+        if len(reports) < 3:
+            fail("trick play (CLOCK), %s: %d reports of the trick pictures" % (name, len(reports)))
+        if any(e["speed"] != 0 for e in reports):
+            fail("trick play (CLOCK), %s: speed not 0 in I-frame trick play: %s"
+                 % (name, [e["speed"] for e in reports]))
+        moved = (reports[-1]["pts"] - reports[0]["pts"]) * trick["direction"]
+        if moved < 3 * 90000:
+            fail("trick play (CLOCK), %s: the reports did not follow the pictures: %s"
+                 % (name, [e["pts"] for e in reports[:8]]))
+        if abs(resume["pts"] - reports[-1]["pts"]) > 90000:
+            fail("trick play (CLOCK), %s: resumed at %d, the last picture reported was %d"
+                 % (name, resume["pts"], reports[-1]["pts"]))
+        print("trick play (CLOCK), %s: %d reports, moved %.1f s, resumed %+.2f s from "
+              "the last one" % (name, len(reports), moved / 90000.0,
+                                (resume["pts"] - reports[-1]["pts"]) / 90000.0))
+    stale = [e for e in events if e["ev"] == "clock" and not e["current"]]
+    print("trick play (CLOCK): %d reports of an older stream dropped" % len(stale))
 
 
 def check_passthrough(client, media, work):
@@ -311,7 +384,7 @@ def check_still_skip(client, media, work):
     print("still: ok (3 still pictures shown, replay continued at %.1f s)" % pos[-1])
 
 
-def check_mark_jump_last_mark(client, media, work, slow=False):
+def check_mark_jump_last_mark(client, media, work, slow=False, ext=False):
     """VDR 2.8 with "Pause at last mark": key 9 jumps to the last cut mark
     and shows a still picture there. Play sends the mark's frame again,
     then asks for the position on every frame and pauses once the picture
@@ -327,12 +400,13 @@ def check_mark_jump_last_mark(client, media, work, slow=False):
     request; lines still showing the still picture were in flight when VDR
     flushed for Play, and the plugin took one as the answer after the flush
     (real VDR 2.8.4 behind a delaying proxy, 2026-12-20)."""
-    name = "mark-jump-slow" if slow else "mark-jump"
+    name = ("mark-jump-slow" if slow else "mark-jump") + ("-ext" if ext else "")
     extra = ["--rtt-ms", "40", "--progress-poll-ms", "100"] if slow else []
+    extra += ["--ext"] if ext else []
     mock, port, mock_log = start_mock(media, work, name,
                                       ["--replay", "--last-mark", "14", "--data-lag-ms", "40"]
                                       + extra)
-    what = "mark jump" + (" (slow link)" if slow else "")
+    what = "mark jump" + (" (slow link)" if slow else "") + (" (CLOCK)" if ext else "")
     try:
         global CLIENT_LOG
         CLIENT_LOG = os.path.join(work, name + "-client.log")
@@ -366,8 +440,54 @@ def check_mark_jump_last_mark(client, media, work, slow=False):
     if not pos or abs(pos[-1] - mark / 90000.0) > 1:
         fail(what + ": after Play, paused at the last mark, the picture at the mark "
              "(%.2f s) is not shown: positions %s" % (mark / 90000.0, pos))
+    if ext:
+        check_no_getstc(events, what)
     print(what + ": ok (still at the last mark, Play paused there with the picture "
           "shown, %d polls)" % pause[0]["polls"])
+
+
+def check_osd_reconnect(client, media, work, ext=True):
+    """The connection drops while the menu is open; the client reconnects
+    by itself and shows the whole menu again, as the server (the mpvfe
+    plugin, --ext) re-sends it. Without --ext (xineliboutput) the server
+    sends no picture and the menu stays empty: run with ext=False to see
+    the check fail."""
+    name = "osd-reconnect" + ("-ext" if ext else "")
+    osd_dir = os.path.join(work, name + "-osd")
+    os.makedirs(osd_dir)
+    mock, port, mock_log = start_mock(media, work, name,
+                                      ["--drop-after", "4"] + (["--ext"] if ext else []))
+    try:
+        with open(os.path.join(work, name + "-client.log"), "w") as log:
+            rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
+                                  "-vv", "--exit-after", "10", "--osd-dump", osd_dir,
+                                  "--script-keys", "sleep:1500,m"]
+                                 + os.environ.get("VDRFE_ARGS", "").split(),
+                                 stdout=log, stderr=subprocess.STDOUT, timeout=40)
+    finally:
+        mock.terminate()
+        mock.wait()
+    events = [json.loads(l) for l in open(mock_log)]
+    if rc != 0:
+        fail("%s: client exit code %d" % (name, rc))
+    t_drop = [e["t"] for e in events if e["ev"] == "drop"]
+    configs = [e["t"] for e in events if e["ev"] == "recv" and e["line"] == "CONFIG"]
+    if not t_drop or len(configs) < 2 or configs[-1] < t_drop[0]:
+        fail("%s: the client did not reconnect after the drop" % name)
+    dumps = sorted(glob.glob(os.path.join(osd_dir, "*.ppm")))
+    if not dumps:
+        fail("%s: no OSD shown" % name)
+    before = [d for d in dumps if os.path.getmtime(d) < t_drop[0]]
+    if not before:
+        fail("%s: no menu before the drop" % name)
+    # the client writes only non-empty OSDs: one after the new CONFIG
+    after = [d for d in dumps if os.path.getmtime(d) > configs[-1]]
+    if not after:
+        fail("%s: after reconnecting the client shows no OSD" % name)
+    with open(before[-1], "rb") as a, open(after[-1], "rb") as b:
+        if a.read() != b.read():
+            fail("%s: after reconnecting the client shows another OSD than before" % name)
+    print("%s: the menu is back after reconnecting" % name)
 
 
 def check_cursor_hidden(client, media, work):
@@ -553,7 +673,11 @@ def main():
     check_still_skip(client, media, work)
     check_mark_jump_last_mark(client, media, work)
     check_mark_jump_last_mark(client, media, work, slow=True)
+    check_trick_clock(client, media, work)
+    check_last_mark_slow_link(client, media, work, ext=True)
+    check_mark_jump_last_mark(client, media, work, slow=True, ext=True)
     check_cursor_hidden(client, media, work)
+    check_osd_reconnect(client, media, work)
     check_escape(client, media, work, hotkeys=True)
     check_escape(client, media, work, hotkeys=False)
 
