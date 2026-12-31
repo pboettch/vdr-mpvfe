@@ -300,7 +300,7 @@ int cMpvfeDevice::PlayTs(const uchar *Data, int Length, bool VideoOnly)
     // is no video (radio). Not for live TV (real time) and still pictures
     // (StillPicture() writes until all is taken, and must not wait).
     if (!live_ && !skip_audio_ && TsPayloadStart(Data) && FrameStartPid(TsPid(Data)) &&
-        !ClientsReady()) {
+        !ClientsReady(ContinuesPicture(Data))) {
       FlushBatch();
       return played;  // VDR polls, then hands over the rest again
     }
@@ -366,7 +366,9 @@ int cMpvfeDevice::PlayVideo(const uchar *Data, int Length)
   if (play_mode_ == pmAudioOnlyBlack || !IsVideoPes(Data, Length))
     return Length;
   FlushBatch();
-  if (!live_ && !skip_audio_ && !ClientsReady())
+  int64_t pes_pts = PesPts(Data, Length);
+  if (!live_ && !skip_audio_ &&
+      !ClientsReady(pes_pts >= 0 && server_.ClockContinuesPicture(pes_pts)))
     return 0;
   if (skip_audio_) {
     // Still picture of a PES recording: PTS 0, as xineliboutput.
@@ -376,9 +378,8 @@ int cMpvfeDevice::PlayVideo(const uchar *Data, int Length)
     server_.Play(copy.data(), copy.size());
     return Length;
   }
-  int64_t pts = PesPts(Data, Length);
-  if (pts >= 0)
-    server_.ClockFrameSent(pts);
+  if (pes_pts >= 0)
+    server_.ClockFrameSent(pes_pts);
   server_.Play(Data, Length);
   return Length;
 }
@@ -414,10 +415,19 @@ bool cMpvfeDevice::Poll(cPoller &Poller, int TimeoutMs)
   }
 }
 
-bool cMpvfeDevice::ClientsReady()
+bool cMpvfeDevice::ClientsReady(bool same_picture)
 {
   return server_.HasClients() && server_.MaxQueued() + 8128 <= server_.Config().queue_bytes &&
-         server_.PaceAllows();
+         (same_picture || server_.PaceAllows());
+}
+
+bool cMpvfeDevice::ContinuesPicture(const uchar *Data)
+{
+  int off = TsPayloadOffset(Data);
+  if (off >= TS_SIZE)
+    return false;
+  int64_t pts = PesPts(Data + off, TS_SIZE - off);
+  return pts >= 0 && server_.ClockContinuesPicture(pts);
 }
 
 int64_t cMpvfeDevice::GetSTC()

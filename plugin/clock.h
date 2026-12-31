@@ -41,11 +41,23 @@ public:
   void set_iframes(bool on) { iframes_ = on; }
   bool iframes() const { return iframes_; }
 
-  // The primary client changed: its predecessor's reports do not count.
-  void forget_reports() { have_report_ = false; }
+  // The primary client changed: its predecessor's reports, and the data
+  // handed out before, do not count. The new client may have got none of
+  // that data (it joined a paused replay); counted, PACE held VDR back
+  // until it reported a picture, which it never could. Until it reports,
+  // the position stays the last one known.
+  void new_client(int64_t now_us);
 
   // A video frame with this PTS was handed out in the current generation.
   void frame_sent(int64_t pts);
+
+  // In I-frame trick play one picture can come in several video PES: an
+  // interlaced picture coded as two fields (PAFF, common in HD broadcasts)
+  // has one PES per field, 20 ms apart. A PES within this of the previous
+  // one continues its picture (the client's TsRetimer groups the same way).
+  static constexpr int64_t kSamePicture = 4500;  // 50 ms
+  // True if a video PES with this PTS continues the last picture handed out.
+  bool continues_picture(int64_t pts) const;
 
   // A report from the primary client. `speed_milli`: playing speed in
   // 1/1000 (1000 = normal, 0 = paused or trick play), `age_us`: how old
@@ -73,7 +85,8 @@ private:
   bool iframes_ = false;
 
   // Video frames handed out in this generation, in order (bounded).
-  std::deque<int64_t> sent_;
+  std::deque<int64_t> sent_;  // in I-frame trick play one per picture
+  int64_t last_sent_ = -1;    // PTS of the last video PES handed out
   int64_t first_sent_ = -1;
   int64_t max_sent_ = -1;
 
@@ -83,6 +96,7 @@ private:
   int64_t rep_time_us_ = 0;  // when the reported picture was shown, server clock
 
   int64_t last_pos_ = -1;    // last known position, carried over flushes
+  bool    keep_last_ = false;  // new client: last_pos_ until it reports
 };
 
 } // namespace mpvfe

@@ -404,7 +404,7 @@ void cServer::UpdatePrimaryLocked()
       }
   if (primary != clock_client_) {
     clock_client_ = primary;
-    clock_.forget_reports();
+    clock_.new_client(NowUs());
     isyslog("mpvfe: clock from client %d", primary);
   }
   int master = primary;
@@ -443,6 +443,12 @@ void cServer::ClockFrameSent(int64_t pts)
 {
   std::lock_guard<std::mutex> lk(mtx_);
   clock_.frame_sent(pts);
+}
+
+bool cServer::ClockContinuesPicture(int64_t pts)
+{
+  std::lock_guard<std::mutex> lk(mtx_);
+  return clock_.continues_picture(pts);
 }
 
 void cServer::ClockIFrames(bool on)

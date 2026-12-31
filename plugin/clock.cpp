@@ -23,19 +23,47 @@ void StreamClock::flush(uint64_t gen, int64_t now_us)
   if (have_report_)
     last_pos_ = stc(now_us);
   gen_ = gen;
+  keep_last_ = false;
   sent_.clear();
+  last_sent_ = -1;
   first_sent_ = -1;
   max_sent_ = -1;
   have_report_ = false;
 }
 
+void StreamClock::new_client(int64_t now_us)
+{
+  int64_t pos = stc(now_us);
+  if (pos >= 0) {
+    last_pos_ = pos;
+    keep_last_ = true;
+  }
+  sent_.clear();
+  last_sent_ = -1;
+  first_sent_ = -1;
+  max_sent_ = -1;
+  have_report_ = false;
+}
+
+bool StreamClock::continues_picture(int64_t pts) const
+{
+  if (!iframes_ || last_sent_ < 0)
+    return false;
+  int64_t d = pts_diff(pts & kPtsMask, last_sent_);
+  return d > 0 && d <= kSamePicture;
+}
+
 void StreamClock::frame_sent(int64_t pts)
 {
   pts &= kPtsMask;
+  bool same = continues_picture(pts);
+  last_sent_ = pts;
   if (first_sent_ < 0)
     first_sent_ = max_sent_ = pts;
   else if (pts_diff(pts, max_sent_) > 0)
     max_sent_ = pts;
+  if (same)
+    return;  // e.g. the second field: no picture of its own
   sent_.push_back(pts);
   if (sent_.size() > kMaxSent)
     sent_.pop_front();
@@ -47,6 +75,7 @@ bool StreamClock::report(uint64_t gen, int64_t pts, int speed_milli, int64_t age
   if (gen != gen_ || pts < 0)
     return false;
   have_report_ = true;
+  keep_last_ = false;
   rep_pts_ = pts & kPtsMask;
   rep_speed_ = std::max(0, speed_milli);
   rep_time_us_ = now_us - std::max<int64_t>(0, age_us);
@@ -56,6 +85,8 @@ bool StreamClock::report(uint64_t gen, int64_t pts, int speed_milli, int64_t age
 int64_t StreamClock::stc(int64_t now_us) const
 {
   if (!have_report_) {
+    if (keep_last_)  // a new client: what the previous one showed
+      return last_pos_;
     if (first_sent_ >= 0)  // in trick play the first picture itself (lessons)
       return (first_sent_ - (iframes_ ? 0 : kBeforeFirst)) & kPtsMask;
     if (last_pos_ >= 0)

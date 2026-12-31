@@ -252,6 +252,25 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   the one reported, a new trick stream showed nothing, the client ended it after 0.5 s
   without data, reopened it with the next picture, and fast forward ran in bursts of 4. 8
   pictures run smoothly.
+- **Interlaced HD broadcasts code pictures as two fields, one PES each** (PAFF; BBC Four HD,
+  1080i H.264: 50 PES a second, the second field 1800 ticks after the first). VDR's index
+  counts the pair as one frame and trick play hands out both in one `PlayTs()` call. PACE
+  counted PES, so 8 "pictures" were 4, and it refused data at the second field's PES start:
+  the client got the first field, ended the stream after 0.5 s without data, and the next
+  stream began with the second field alone ("non-existing PPS 0 referenced", "Error while
+  decoding frame", then mpv's "Cannot seek in this stream" while it looked for a last frame
+  to show). Fast forward showed about 6 pictures a second, jerky. The plugin now counts a
+  PES within 50 ms of the previous one as the same picture (as the client's `TsRetimer`
+  groups them) and never refuses in the middle of a picture: 28 pictures a second, no
+  errors. No encoder at hand writes field pictures; the bench's FIELDS recording gets the
+  same PES layout from two slices per picture (`testbench/vdr/split_slices.py`).
+- **A client that joins a paused replay gets no data until Play**: VDR is frozen and sends
+  nothing, so the joining client shows the OSD but no picture. With mpvfe, Play then sent
+  it nothing either: the clock still counted the data handed to the client that had left
+  (up to PACE's 3 s), the new client could not report a picture without data, and PACE held
+  VDR back for good. The clock now starts afresh when the CLOCK client changes, keeping the
+  last position for VDR until the new client reports. VDR goes on from what it read last,
+  so the new client starts about 4 s after the paused picture.
 - **With CLOCK, resume after trick play is exact**: VDR resumes at the frame nearest to the
   position the plugin answers, and that is the picture the client last reported (measured
   0.0 s off after FastFwd and FastRew, SD and HD, VDR 2.6.9 and 2.8.4).

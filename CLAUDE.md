@@ -31,7 +31,8 @@ test against a real VDR.
 - `testbench/vdr/` — container with a real VDR (2.6.9 or 2.8) and the xineliboutput server:
   `Containerfile`, `run.sh` (host entry point), `make_recordings.sh`, `start_vdr.sh`, `svdrp.py`,
   `livetv.sh` (live TV: the iptv plugin plays the SD/HD recordings as channels 2 and 3),
-  `ts2pes.py` (the SD recording as a PES recording of VDR before 1.7).
+  `ts2pes.py` (the SD recording as a PES recording of VDR before 1.7), `split_slices.py`
+  (the FIELDS recording: every picture in two PES, as interlaced HD coded in fields).
   vdr-fbfe (headless `--video=none`) stands in for vdr-sxfe.
 - `tools/` — debugging helpers (see below).
 - `VERSION` — the release, read by CMake and `plugin/Makefile`; `CHANGELOG.md` per release

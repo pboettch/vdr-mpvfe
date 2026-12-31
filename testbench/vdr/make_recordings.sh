@@ -5,6 +5,8 @@
 # container, needs ffmpeg and vdr):
 #   SD   720x576 interlaced MPEG-2 + MP2, 25 fps, GOP 12 (like DVB SD)
 #   HD   1280x720 H.264 + MP2, 50 fps, open GOP with B-frames
+#   FIELDS  1280x720 H.264, 25 fps, every picture in two PES 20 ms apart,
+#        as interlaced HD broadcasts coded in fields (split_slices.py)
 #   PES  the SD recording as VDR before 1.7 wrote it (ts2pes.py)
 #   Radio  MP2 only, 192 kbit/s, 20 minutes: 28 MB, more than the plugin
 #        queues and the client buffer hold (flow control without video)
@@ -33,6 +35,7 @@ mkrec() {  # name fps x frame-type ffmpeg-video-args...
     -f mpegts -mpegts_flags +pat_pmt_at_frames -pat_period 1000 -sdt_period 1000 \
     -mpegts_service_id 1 -mpegts_pmt_start_pid 0x84 \
     "$dir/00001.ts"
+  [ -z "$SPLIT" ] || python3 -I "$(dirname "$0")/split_slices.py" "$dir/00001.ts" >/dev/null
   cat > "$dir/info" <<EOF
 C S19.2E-1-1-1 Test
 T $name
@@ -69,6 +72,16 @@ mkrec HD 50 "5 0B deu 16:9" \
   -c:v libx264 -preset veryfast \
   -x264-params keyint=50:min-keyint=50:scenecut=0:open-gop=1:bframes=2 \
   -b:v 4M -maxrate 4M -bufsize 2M
+
+# FIELDS: a picture in two PES, as interlaced HD in fields (PAFF): VDR's
+# index counts the pair as one frame and trick play hands out both
+SRC="testsrc2=size=1280x720:rate=25"
+SPLIT=1
+mkrec FIELDS 25 "5 0B deu 16:9" \
+  -c:v libx264 -preset veryfast \
+  -x264-params keyint=25:min-keyint=25:scenecut=0:open-gop=1:bframes=2:slices=2 \
+  -b:v 4M -maxrate 4M -bufsize 2M
+SPLIT=
 
 # Radio: no video PID, nothing to pace by pictures
 dir="$video/Radio/2026-01-01.20.00.1-0.rec"

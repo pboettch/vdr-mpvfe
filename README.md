@@ -48,6 +48,10 @@ Not yet supported:
 * the xineliboutput media player (`PLAYFILE`: playing files/DVDs through
   the server), picture-in-picture, screenshots for VDR (`GRAB`)
 * UDP/RTP transports (TCP only)
+* a still picture for a frontend that connects to a paused replay: VDR
+  sends nothing while paused, so it shows the OSD only; after Play
+  replay goes on about 4 s after the paused picture (the mpvfe plugin;
+  measured with VDR 2.8.4)
 
 Several frontends at once: xineliboutput asks every connected frontend
 for the playback position (`GETSTC`) and uses the first answer. VDR
@@ -316,7 +320,9 @@ ctest --test-dir build --output-on-failure
   in a radio replay, live TV through the iptv plugin (channel switches
   with SVDRP `CHAN`, joining a running channel), cutting marks (key 9 to
   the last mark and Play with "Pause at last mark"), still pictures after a
-  skip while paused, jumps, an old PES recording (`ts2pes.py`), the OSD of
+  skip while paused, jumps, an old PES recording (`ts2pes.py`), fast
+  forward through pictures in two PES (as interlaced HD in fields), a
+  client joining a paused replay, the OSD of
   a client connecting while a menu is open, `--clock-client`, and
   xineliboutput's vdr-fbfe (headless, vdr-sxfe's protocol code) alone and
   next to vdr-mpvfe. `soak` (only when named, `VDRFE_SOAK_MIN`, default

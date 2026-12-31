@@ -58,8 +58,14 @@ private:
   // Whether the clients take one more frame now: queue room and, for a
   // client with PACE, not too far ahead of its picture. VDR's replay calls
   // Poll() only after the device refused data, so the Play functions
-  // refuse at the start of a video frame when this is false.
-  bool ClientsReady();
+  // refuse at the start of a video frame when this is false. The rest of a
+  // picture (`same_picture`: the second field of an interlaced one) is not
+  // held back by PACE: split from its first field, the client could not
+  // decode it.
+  bool ClientsReady(bool same_picture = false);
+  // Whether the video PES starting in this TS packet continues the last
+  // picture handed out (I-frame trick play).
+  bool ContinuesPicture(const uchar *Data);
   // PID whose payload starts mark a frame for flow control: the video,
   // or every elementary stream without video.
   bool FrameStartPid(int pid);

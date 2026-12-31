@@ -30,6 +30,8 @@ mpvfe server plugin (experimental, replaces xineliboutput's server side):
   0.1 s, no 1024-frame limit)
 * several clients; `--clock-client` picks the one whose position counts
 * a client connecting while a menu is open gets all of it
+* smooth fast forward/rewind with interlaced HD coded as fields (PAFF)
+* a client joining a paused replay plays on after Play
 
 Debian package of the plugin (`debian/`, `vdr-plugin-mpvfe`), installed
 disabled next to xineliboutput.

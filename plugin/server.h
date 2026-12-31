@@ -102,6 +102,7 @@ public:
   bool HasPace();
   void ClockFlush(uint64_t gen);
   void ClockFrameSent(int64_t pts);
+  bool ClockContinuesPicture(int64_t pts);
   void ClockIFrames(bool on);
   int64_t ClockStc();
   // PACE: may VDR hand out more data? (normal play: playing time ahead of

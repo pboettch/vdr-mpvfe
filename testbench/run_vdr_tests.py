@@ -539,6 +539,77 @@ def check_still_skip(client, work, rec, check):
        % (still[-1] - paused[-1], resumed - still[-1]))
 
 
+def check_join_paused(client, work, rec, check):
+    """A client joins a paused replay (the one that paused it has left) and
+    presses Play: the replay goes on in real time on the new client. The
+    mpvfe plugin held VDR back for good: PACE counted the data handed to
+    the client that left, and the new one could not report a picture."""
+    n = recordings()[rec]
+    first, log0, _ = run_client(client, work, check + "-first", "sleep:6000,PAUSE,sleep:1500", 8)
+    time.sleep(2)
+    svdrp.command(["PLAY %d 0:00:20" % n])
+    first.wait()
+    time.sleep(1)
+    p, log, osd = run_client(client, work, check, "sleep:3000,PLAY,sleep:7000", 11)
+    p.wait()
+    svdrp.command(["HITK Stop"])
+    keys0, keys = key_times(log0), key_times(log)
+    if "PAUSE" not in keys0 or "PLAY" not in keys:
+        return fail(check, "keys not sent: %s, %s" % (sorted(keys0), sorted(keys)))
+    pts0 = start_pts(work, rec)
+    paused = positions_between(log0, 0, keys0["PAUSE"][0], pts0)
+    if not paused:
+        return fail(check, "the first client showed no picture before Pause")
+    after = status_positions(log, since=keys["PLAY"][0] + 1.5)
+    if len(after) < 3:
+        return fail(check, "no picture after Play")
+    moved, took = after[-1][1] - after[0][1], after[-1][0] - after[0][0]
+    if abs(moved - took) > 1.0:
+        return fail(check, "after Play the picture moved %.1f s in %.1f s" % (moved, took))
+    resumed = after[0][1] - pts0 - (after[0][0] - keys["PLAY"][0])
+    # VDR goes on from what it read last: up to PACE's 3 s (and a GOP) on
+    if not -1.0 <= resumed - paused[-1] <= 5.0:
+        return fail(check, "Play resumed %+.1f s from the paused picture" % (resumed - paused[-1]))
+    ok(check, "Play resumed %+.1f s from the paused picture, then in real time"
+       % (resumed - paused[-1]))
+
+
+def check_fastfwd_fields(client, work, rec, check):
+    """Fast forward through pictures in two PES each (interlaced HD coded
+    as fields): a steady flow of whole pictures, none the decoder rejects,
+    and Play resumes from the picture shown. The mpvfe plugin's PACE
+    stopped VDR between the two PES of a picture; the client ended the
+    stream after 0.5 s without data, then got the second half alone (real
+    BBC HD recording: 6 pictures a second, "non-existing PPS")."""
+    n = recordings()[rec]
+    p, log, osd = run_client(client, work, check, "sleep:6000,FORWARD,sleep:3000,PLAY,sleep:6000",
+                             16)
+    time.sleep(2)
+    svdrp.command(["PLAY %d 0:00:10" % n])
+    p.wait()
+    svdrp.command(["HITK Stop"])
+    keys = key_times(log)
+    if "FORWARD" not in keys or "PLAY" not in keys:
+        return fail(check, "keys not sent: %s" % sorted(keys))
+    t_key, t_play = keys["FORWARD"][0], keys["PLAY"][0]
+    pics = [t for t, m in log_time(log, r"trick picture \d+: pts") if t_key < t < t_play]
+    errors = [t for t, m in log_time(log, r"Error while decoding frame|non-existing PPS")
+              if t_key < t < t_play + 1.0]
+    rate = len(pics) / (t_play - t_key)
+    if errors:
+        return fail(check, "%d decoding errors in fast forward (%d pictures)"
+                    % (len(errors), len(pics)))
+    if rate < 10:
+        return fail(check, "%.1f pictures a second in fast forward" % rate)
+    after = status_positions(log, since=t_play + 1.5)
+    if len(after) < 3:
+        return fail(check, "no picture after Play")
+    moved, took = after[-1][1] - after[0][1], after[-1][0] - after[0][0]
+    if abs(moved - took) > 1.0:
+        return fail(check, "after Play the picture moved %.1f s in %.1f s" % (moved, took))
+    ok(check, "%.0f pictures a second in fast forward, none rejected, then real time" % rate)
+
+
 def check_jump(client, work, rec, check):
     """A jump in replay: from 0:00:20, Yellow (SkipSeconds 30) moves the
     picture 30 s on, then it plays in real time."""
@@ -812,6 +883,8 @@ CHECKS = {
     "still_skip_sd": lambda c, w: check_still_skip(c, w, "SD", "still_skip_sd"),
     "still_skip_hd": lambda c, w: check_still_skip(c, w, "HD", "still_skip_hd"),
     "jump_hd": lambda c, w: check_jump(c, w, "HD", "jump_hd"),
+    "join_paused_hd": lambda c, w: check_join_paused(c, w, "HD", "join_paused_hd"),
+    "fastfwd_fields": lambda c, w: check_fastfwd_fields(c, w, "FIELDS", "fastfwd_fields"),
     "pes_progress": lambda c, w: check_replay_progress(c, w, "PES", "pes_progress", 120.0),
     "pes_pause": lambda c, w: check_resume(c, w, "PES", "pes_pause", "PAUSE", "0:00:20"),
     "pes_fastfwd": lambda c, w: check_resume(c, w, "PES", "pes_fastfwd", "FORWARD", "0:00:20"),
@@ -864,7 +937,7 @@ def main():
     names = sys.argv[3:] or [n for n in CHECKS if n not in NOT_BY_DEFAULT]
     video = os.path.join(work, "video")
     os.makedirs(work, exist_ok=True)
-    if not glob.glob(os.path.join(video, "Radio", "*.rec", "index")):
+    if not all(glob.glob(os.path.join(video, n, "*.rec", "index")) for n in ("FIELDS", "Radio")):
         subprocess.check_call([os.path.join(HERE, "vdr", "make_recordings.sh"), video, "120"])
     global VDR_VERSION
     version = subprocess.run(["vdr", "--version"], capture_output=True,
