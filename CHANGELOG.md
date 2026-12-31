@@ -30,3 +30,6 @@ mpvfe server plugin (experimental, replaces xineliboutput's server side):
   0.1 s, no 1024-frame limit)
 * several clients; `--clock-client` picks the one whose position counts
 * a client connecting while a menu is open gets all of it
+
+Debian package of the plugin (`debian/`, `vdr-plugin-mpvfe`), installed
+disabled next to xineliboutput.

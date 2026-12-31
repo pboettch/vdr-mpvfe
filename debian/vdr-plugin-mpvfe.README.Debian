@@ -1,0 +1,27 @@
+vdr-plugin-mpvfe for Debian
+---------------------------
+
+The package installs the plugin disabled: /etc/vdr/conf.avail/mpvfe.conf
+exists, but there is no link to it in /etc/vdr/conf.d. mpvfe listens on
+xineliboutput's port (37890) and both are the primary output device, so
+only one of the two plugins can be loaded. Clients (vdr-mpvfe, vdr-sxfe)
+need no change.
+
+Switch from xineliboutput to mpvfe:
+
+  sudo mv /etc/vdr/conf.d/50-xineliboutput.conf /etc/vdr/conf.d/50-xineliboutput.conf.off
+  sudo ln -s ../conf.avail/mpvfe.conf /etc/vdr/conf.d/50-mpvfe.conf
+  sudo systemctl restart vdr
+
+VDR reads only the files ending in .conf, so the renamed one is ignored.
+Back to xineliboutput:
+
+  sudo rm /etc/vdr/conf.d/50-mpvfe.conf
+  sudo mv /etc/vdr/conf.d/50-xineliboutput.conf.off /etc/vdr/conf.d/50-xineliboutput.conf
+  sudo systemctl restart vdr
+
+Allowed clients: /var/lib/vdr/plugins/mpvfe/allowed_hosts.conf, a copy of
+xineliboutput's list made on the first install. Without that file mpvfe
+accepts the hosts of /etc/vdr/svdrphosts.conf.
+
+`svdrpsend PLUG mpvfe STAT` shows the stream and the connected clients.

@@ -35,7 +35,11 @@ test against a real VDR.
   vdr-fbfe (headless `--video=none`) stands in for vdr-sxfe.
 - `tools/` — debugging helpers (see below).
 - `VERSION` — the release, read by CMake and `plugin/Makefile`; `CHANGELOG.md` per release
-  (tags `vX.Y.Z`).
+  (tags `vX.Y.Z`). A release also gets a `debian/changelog` entry (`X.Y.Z-1`).
+- `debian/` — Debian package `vdr-plugin-mpvfe` only (the client is not packaged yet;
+  installed disabled, see `README.Debian`): `dpkg-buildpackage -b -us -uc` on a machine
+  with `vdr-dev` of the target VDR (the package depends on that VDR's `vdr-abi-*`). The
+  build runs the unit tests (CMake without the client).
 
 ## Build and test
 

@@ -425,6 +425,17 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   `@executable_path/libs/` twice and dyld refuses to load it ("duplicate LC_RPATH"). The
   CI package step keeps one, adds `/usr/lib/swift` back and re-signs; running the packaged
   binary (`--version`) in CI is what catches a bundle that does not load.
+- **Debian VDR plugin packages**: plugins load from `/etc/vdr/conf.d/*.conf`, on Debian
+  symlinks to `/etc/vdr/conf.avail/<plugin>.conf`; VDR's `args.c` takes only names ending
+  in `.conf` and skips lines starting with `#`, so renaming a link to `.off` disables a
+  plugin. `dh --with vdrplugin` (vdr-dev) adds the `vdr-abi-<version>` dependency (apt
+  installs the package only next to that exact VDR build: `vdr-abi-2.8.4-fnu0` for
+  vdr-portal's 2.8.4; VDR itself checks only the API version, 14)
+  and enables the plugin on its first install via `debian/<pkg>.vdrargs`, unless the entry
+  there says `DISABLED`. mpvfe uses that: it takes xineliboutput's port, so enabling it
+  next to xineliboutput would break VDR's output after an `apt install`. `vdr` has no
+  option to point at another args directory; test a plugin's options with
+  `vdr -L <dir> -P "mpvfe ..." -V`.
 
 ## Testing
 

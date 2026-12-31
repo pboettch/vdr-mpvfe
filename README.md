@@ -134,8 +134,18 @@ file `VERSION`, shared with the server plugin; releases are tagged
 
 On the VDR server nothing has to change: vdr-mpvfe talks to the stock
 xineliboutput plugin. The [mpvfe server plugin](#mpvfe-server-plugin-experimental)
-is optional. To switch a Debian/Ubuntu VDR (2.6 or later, packages from the
-distribution or vdr-portal) from xineliboutput to it:
+is optional. On Debian/Ubuntu (VDR 2.6 or later, packages from the
+distribution or vdr-portal) it can be packaged: on the VDR machine, with
+`vdr-dev`, `debhelper` and `cmake` installed,
+
+```bash
+dpkg-buildpackage -b -us -uc               # ../vdr-plugin-mpvfe_*.deb
+sudo apt install ../vdr-plugin-mpvfe_*.deb
+```
+
+The package depends on the exact VDR build it was made for and is
+installed disabled; its `README.Debian` has the commands that switch VDR
+from xineliboutput to it and back. Without the package:
 
 ```bash
 sudo apt install vdr-dev                   # vdr.pc and the headers

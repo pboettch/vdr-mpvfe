@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+Source: vdr-plugin-mpvfe
+Section: video
+Priority: optional
+Maintainer: Patrick Boettcher <p@yai.se>
+Build-Depends: debhelper-compat (= 13),
+               cmake,
+               vdr-dev (>= 2.6),
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+
+Package: vdr-plugin-mpvfe
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, ${vdr:Depends}
+Description: VDR output device plugin for remote frontends (vdr-mpvfe)
+ The mpvfe plugin replaces the server side of vdr-plugin-xineliboutput:
+ same port and protocol, so vdr-mpvfe and xine frontends such as vdr-sxfe
+ connect unchanged. It sends the replay at playing speed and reports the
+ position of the picture shown, so VDR's progress display, Play after fast
+ forward and cutting marks match the picture.
+ .
+ The plugin is installed disabled: it cannot run next to xineliboutput.
+ See /usr/share/doc/vdr-plugin-mpvfe/README.Debian to switch.
