@@ -21,8 +21,11 @@ import glob
 import os
 import re
 import signal
+import socket
+import struct
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 
@@ -61,6 +64,8 @@ KNOWN_BY_PLUGIN = {"xineliboutput": {
     "frozen_clock_hd": "not checked: the check is for the mpvfe plugin's closing of a frozen "
                        "client",
     "frozen_other_hd": "as frozen_clock_hd",
+    "stuck_clock_hd": "not checked: the check is for the mpvfe plugin's handling of a clock "
+                      "client that shows no picture",
     "still_skip_sd": "as progress_sd: VDR skips from the frame it takes as shown, far ahead",
     "still_skip_hd": "as progress_hd: VDR skips from the frame it takes as shown, ahead",
     "jump_hd": "as progress_hd: VDR jumps from the frame it takes as shown, ahead",
@@ -660,6 +665,136 @@ def check_frozen_client(client, work, rec, check, freeze_clock):
     ok(check, "replay went on; it stood for %.0f s after the freeze" % stood)
 
 
+class StuckClient:
+    """A client of the mpvfe plugin that takes all its data but never shows
+    a picture, so it sends no CLOCK report: a vdr-mpvfe whose audio output
+    does not start (real VDR machine after its HDMI cable was pulled).
+    It answers the server's requests, as that client did."""
+
+    def __init__(self, host="127.0.0.1", port=37890):
+        self.ctrl = socket.create_connection((host, port))
+        self.buf = b""
+        self.ctrl.sendall(b"CONTROL\r\n")
+        greeting = self._line()
+        cid = int(self._line().split()[1])
+        if greeting.rstrip().endswith("EXT"):
+            self.ctrl.sendall(b"EXT CLOCK PACE\r\n")
+        ip, lport = self.ctrl.getsockname()
+        self.data = socket.create_connection((host, port))
+        self.data.sendall(("DATA %d 0x%08x:%d %s\r\n" % (
+            cid, struct.unpack("!I", socket.inet_aton(ip))[0], lport, ip)).encode())
+        self.ctrl.sendall(b"CONFIG\r\n")
+        self.bytes = 0
+        self.stop = False
+        for f in (self._control, self._read_data):
+            threading.Thread(target=f, daemon=True).start()
+
+    def _fill(self, n):
+        while len(self.buf) < n:
+            d = self.ctrl.recv(65536)
+            if not d:
+                raise EOFError
+            self.buf += d
+
+    def _line(self):
+        while b"\r\n" not in self.buf:
+            self._fill(len(self.buf) + 1)
+        l, self.buf = self.buf.split(b"\r\n", 1)
+        return l.decode("latin-1")
+
+    def _skip(self, n):
+        self._fill(n)
+        self.buf = self.buf[n:]
+
+    def _control(self):
+        token = 0
+        try:
+            while not self.stop:
+                l = self._line()
+                if l == "OSDCMD":  # header, palette, data (docs/protocol.md)
+                    self._fill(1)
+                    self._fill(self.buf[0])
+                    h = self.buf[:self.buf[0]]
+                    datalen, = struct.unpack(">I", h[24:28])
+                    colors, = struct.unpack(">I", h[40:44])
+                    n = len(h) + (colors * 4 if any(h[44:52]) else 0) + \
+                        (datalen if any(h[32:40]) else 0)
+                    self._skip(n)
+                elif l.startswith("TOKEN "):
+                    token = int(l.split()[1])
+                elif l == "SYNC":
+                    self.ctrl.sendall(b"RESULT %d 1\r\n" % token)
+                elif l.startswith("FLUSH ") or l.split(" ")[0] in ("GETPOS", "GETLENGTH",
+                                                                  "PLAYFILE"):
+                    self.ctrl.sendall(b"RESULT %d %d\r\n" % (token, 0 if l[0] == "F" else -1))
+        except (OSError, EOFError):
+            pass
+
+    def _read_data(self):
+        try:
+            while not self.stop:
+                d = self.data.recv(1 << 20)
+                if not d:
+                    break
+                self.bytes += len(d)
+        except OSError:
+            pass
+
+    def close(self):
+        self.stop = True
+        for s in (self.ctrl, self.data):
+            try:
+                s.close()
+            except OSError:
+                pass
+
+
+def check_stuck_clock(client, work, rec, check):
+    """The clock client takes its data but never shows a picture, so it
+    reports none: replay goes on for the other client after a few seconds.
+    PACE followed that client and held VDR, and with it every client, for
+    good (real VDR machine, its client's audio output did not start after
+    the HDMI cable was pulled, 2027-01-01)."""
+    if PLUGIN != "mpvfe":
+        return fail(check, "not checked with this plugin")
+    n = recordings()[rec]
+    stuck = StuckClient()
+    time.sleep(1)
+    p, log, _ = run_client(client, work, check, "sleep:1000", 40)
+    time.sleep(2)
+    clock, clients = clock_client_id(None)
+    svdrp.command(["PLAY %d 0:00:20" % n])
+    t_play = time.time()
+    p.wait()
+    t_end = time.time()
+    (code, stat), = svdrp.command(["PLUG mpvfe STAT"])
+    svdrp.command(["HITK Stop"])
+    stuck.close()
+    if len(clients) != 2 or clock != min(clients):
+        return fail(check, "not two clients, the stuck one with the clock: %s %s"
+                    % (clock, clients))
+    if stuck.bytes < 1000000:
+        return fail(check, "the stuck client got only %d bytes" % stuck.bytes)
+    after = status_positions(log, since=t_end - 15)
+    if len(after) < 3:
+        return fail(check, "replay stopped for good (the stuck client got %.1f MB)"
+                    % (stuck.bytes / 1e6))
+    moved, took = after[-1][1] - after[0][1], after[-1][0] - after[0][0]
+    if abs(moved - took) > 1.0:
+        return fail(check, "at the end the picture moved %.1f s in %.1f s" % (moved, took))
+    if not any(", stuck" in l for l in stat):
+        return fail(check, "STAT does not mark the stuck client: %s" % stat)
+    pos = status_positions(log, since=t_play)
+    stood, since = 0.0, None
+    for (t, q), (t1, q1) in zip(pos, pos[1:]):
+        if q1 - q < 0.5 * (t1 - t):
+            since = t if since is None else since
+            stood = max(stood, t1 - since)
+        else:
+            since = None
+    ok(check, "replay went on; the picture stood for %.0f s at most" % stood)
+
+
 def check_fastfwd_fields(client, work, rec, check):
     """Fast forward through pictures in two PES each (interlaced HD coded
     as fields): a steady flow of whole pictures, none the decoder rejects,
@@ -978,6 +1113,7 @@ CHECKS = {
     "clock_client": check_clock_client,
     "frozen_clock_hd": lambda c, w: check_frozen_client(c, w, "HD", "frozen_clock_hd", True),
     "frozen_other_hd": lambda c, w: check_frozen_client(c, w, "HD", "frozen_other_hd", False),
+    "stuck_clock_hd": lambda c, w: check_stuck_clock(c, w, "HD", "stuck_clock_hd"),
     "soak": check_soak,
 }
 # run only when named

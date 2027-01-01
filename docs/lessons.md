@@ -309,6 +309,26 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   such a client takes nothing at all. So a moving position counts as progress (CLOCK
   reports; xine clients are asked with `GETSTC` once data has stood for 5 s), and a paused
   replay (`TRICKSPEED 0`) never stalls (bench `radio_pause`).
+- **A clock client that reads but shows no picture held every replay** (real VDR 2.8.4,
+  2027-01-01): the fullscreen vdr-mpvfe on the VDR machine lost its HDMI output (cable moved
+  to another machine), its sound went to the S/PDIF sink, and from then on every replay stood
+  at its first picture there: PulseAudio stream "Corked: yes", sink SUSPENDED, no decoding;
+  live TV still played. Its picture never came, so it sent no CLOCK report (the client reports
+  only once mpv has shown the stream), and PACE counted the 3 s from the first frame handed
+  out: after about 5 MB of a BBC HD recording VDR got no more room, and the other client
+  (which started and played) ran dry after 3.3 s. The clock client took every byte, so
+  neither the queue nor `SIOCOUTQ` showed anything. Closing that client ended it at once.
+  The plugin now takes the clock from another client when PACE has held VDR back without a
+  break for 5 s (`PaceWatch`), and gives it back once that client's picture moves again
+  (`ReportMotion`: two reports of one generation with different positions). A client
+  frozen after its first picture does not hold PACE: it reports the same position with speed
+  1000, and the server extrapolates from each report, so VDR goes on in real time.
+- **Passthrough after a replay start stood at the first picture** (TrueNAS client, mpv 0.40,
+  PipeWire 1.4.2, HDMI, seen once on 2027-01-01): from a live channel with AC-3 passthrough
+  to a recording whose AC-3 track passes through too, mpv reopened `ao/pulse` with the same
+  format, the ALSA device stayed PREPARED (never started), and `time-pos` stood with 1 s in
+  the demuxer cache; without `--passthrough` the same replay played. Same family as
+  "Reopening a passthrough stream on an idle PipeWire sink stalls", not yet repeated alone.
 
 ## mpv, libmpv and ffmpeg
 

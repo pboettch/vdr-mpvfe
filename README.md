@@ -71,6 +71,9 @@ With the mpvfe server plugin, measured in the container test bench (VDR
 * a client that takes none of its data for 10 s (a suspended machine, a
   hung process) is closed, so it cannot stop replay for the others;
   vdr-mpvfe reconnects by itself
+* a client that takes its data but shows no picture (for instance when its
+  audio output does not start) does not hold replay: after 5 s the plugin
+  follows another client
 * a client that connects while a menu is open gets all of it
 * cutting marks, still pictures, jumps and PES recordings checked as well
 

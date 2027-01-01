@@ -193,6 +193,13 @@ not stalled, even when nothing moves on the wire (a radio replay with full
 buffers): CLOCK clients report it, others are sent `GETSTC` once data has
 stood for 5 s. A paused replay never counts (`radio_pause`).
 
+A clock client that takes its data but whose picture does not move (it
+never showed the first picture, so it sends no report) held PACE for good; when PACE has held VDR back for 5 s without a
+break, the plugin takes the clock from the next CLOCK client, or paces by
+the queues alone if there is none (`PaceWatch`, bench check
+`stuck_clock_hd`). The client gets the clock back once its picture moves;
+`PLUG mpvfe STAT` marks it `stuck` until then.
+
 ### Order of control and data
 
 Kept as two TCP connections: a data backlog would otherwise delay OSD

@@ -99,4 +99,41 @@ private:
   bool    keep_last_ = false;  // new client: last_pos_ until it reports
 };
 
+// A clock client that reads its data but whose picture does not move holds
+// PACE, and with it VDR and every other client, for good: a client that
+// never shows the first picture of a replay sends no report at all (its
+// audio output did not start after the HDMI cable was pulled; real VDR,
+// docs/lessons.md). PaceWatch tells when PACE has held VDR back without a
+// break for kStuckUs; the server then takes the clock from another client.
+class PaceWatch {
+public:
+  static constexpr int64_t kStuckUs = 5 * 1000000;
+  // VDR asks while it waits for data room every few ms; a longer gap (VDR
+  // paused, the replay ended) starts a new hold.
+  static constexpr int64_t kGapUs = 500000;
+
+  // PACE was asked: `allows` is its answer. True once it has said no
+  // without a break for kStuckUs (then it starts counting anew).
+  bool held(bool allows, int64_t now_us);
+  void reset() { since_us_ = -1; }
+
+private:
+  int64_t since_us_ = -1;  // start of the hold, -1: not holding
+  int64_t last_us_ = -1;   // last time asked while holding
+};
+
+// Whether a client's picture moves: two reports of one generation with
+// different positions. A new generation (a flush) does not count: its
+// first picture comes without any playing.
+class ReportMotion {
+public:
+  // A CLOCK report; true if the picture moved since the previous one.
+  bool report(uint64_t gen, int64_t pts);
+
+private:
+  bool     have_ = false;
+  uint64_t gen_ = 0;
+  int64_t  pts_ = 0;
+};
+
 } // namespace mpvfe

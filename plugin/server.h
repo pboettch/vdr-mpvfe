@@ -142,6 +142,10 @@ private:
     int64_t stc_asked_us = 0;   // last GETSTC sent to ask that
     bool dead = false;          // closed by the server thread
     const char *dead_why = "";
+    // Its picture stood while it held PACE (PaceWatch): not the clock until
+    // its picture moves again.
+    bool clock_stuck = false;
+    ReportMotion motion;
     bool ready() const { return ctrl >= 0 && data >= 0 && config_ok && !dead; }
   };
   // A connection that has not said what it is yet.
@@ -174,6 +178,7 @@ private:
   int64_t stc_value_ = -1;
   StreamClock clock_;
   int clock_client_ = -1;       // primary client for CLOCK, -1: none
+  PaceWatch pace_watch_;
   // Timing master ("MASTER 1", as xineliboutput): the clock client, else the
   // first ready one. xine frontends (vdr-sxfe) play replay on a fixed clock
   // only as master; the others tune their clock to their buffer fill.

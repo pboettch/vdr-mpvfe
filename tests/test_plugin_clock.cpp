@@ -174,3 +174,47 @@ TEST(plugin_clock_pace_counts_field_pairs_as_one_picture)
   c.flush(2000, 0);
   CHECK(!c.continues_picture(99 * kSec + 1800));
 }
+
+TEST(plugin_pace_watch_tells_a_hold_without_break)
+{
+  // A clock client that never shows its picture: PACE says no for good.
+  PaceWatch w;
+  CHECK(!w.held(true, 0));
+  int64_t t = 1 * kUs;
+  for (; t < 1 * kUs + PaceWatch::kStuckUs; t += 5000)  // VDR asks every 5 ms
+    CHECK(!w.held(false, t));
+  CHECK(w.held(false, t));
+  // it counts anew after telling
+  CHECK(!w.held(false, t + 5000));
+}
+
+TEST(plugin_pace_watch_a_playing_client_is_not_stuck)
+{
+  // A client that plays lets VDR go on at every picture (25 fps): PACE
+  // holds for 40 ms at a time, never for long.
+  PaceWatch w;
+  for (int64_t t = 0; t < 30 * kUs; t += 5000)
+    CHECK(!w.held(t % 40000 == 0, t));
+}
+
+TEST(plugin_pace_watch_gap_starts_a_new_hold)
+{
+  // VDR stops asking (paused): the time until it asks again is no hold.
+  PaceWatch w;
+  CHECK(!w.held(false, 0));
+  CHECK(!w.held(false, 60 * kUs));
+  CHECK(!w.held(false, 60 * kUs + PaceWatch::kStuckUs - 5000));
+  w.reset();
+  CHECK(!w.held(false, 70 * kUs));
+}
+
+TEST(plugin_report_motion)
+{
+  ReportMotion m;
+  CHECK(!m.report(1000, 10 * kSec));  // the first report
+  CHECK(!m.report(1000, 10 * kSec));  // the same picture: stuck
+  CHECK(m.report(1000, 10 * kSec + 3600));
+  // a new generation: its first picture, no playing yet
+  CHECK(!m.report(2000, 50 * kSec));
+  CHECK(m.report(2000, 50 * kSec + 3600));
+}
