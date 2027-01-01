@@ -302,7 +302,13 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   that takes none of its waiting data (plugin queue or kernel) for 10 s. Its clock starts
   when it connects: a first version counted from 0, and a client joining live TV or a paused
   replay (data already waiting for it) was closed at once (bench `live_join`,
-  `join_paused_hd`).
+  `join_paused_hd`). Data that waits is not enough either: on a radio replay (no video, so
+  no PACE) the client's buffers fill, it takes data only as fast as it plays (24 KB/s), and
+  TCP reopens the window only once much of the receive buffer is free, so nothing moved on
+  the wire for more than 10 s and CI closed a client that played fine (VDR 2.6); paused,
+  such a client takes nothing at all. So a moving position counts as progress (CLOCK
+  reports; xine clients are asked with `GETSTC` once data has stood for 5 s), and a paused
+  replay (`TRICKSPEED 0`) never stalls (bench `radio_pause`).
 
 ## mpv, libmpv and ffmpeg
 

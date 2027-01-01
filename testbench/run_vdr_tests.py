@@ -247,6 +247,33 @@ def check_radio(client, work):
     ok("radio", "sound in real time for %.0f s, still connected" % took)
 
 
+def check_radio_pause(client, work):
+    """A radio replay paused for 15 s, then played on: the client stays
+    connected. Without video there is no PACE, the buffers fill, and paused
+    the client takes nothing: the mpvfe plugin took it for frozen and
+    closed it after 10 s (the same happened playing, in CI: with full
+    buffers TCP moved nothing for 10 s)."""
+    n = recordings()["Radio"]
+    p, log, osd = run_client(client, work, "radio_pause",
+                             "sleep:9000,PAUSE,sleep:15000,PLAY,sleep:8000", 36)
+    time.sleep(2)
+    svdrp.command(["PLAY %d 0:00:10" % n])
+    rc = p.wait()
+    svdrp.command(["HITK Stop"])
+    if rc != 0:
+        lost = [m.group(0) for t, m in log_time(log, r"connection lost.*")]
+        return fail("radio_pause", "client exited with %d: %s" % (rc, lost[-1:]))
+    keys = key_times(log)
+    if "PLAY" not in keys:
+        return fail("radio_pause", "keys not sent: %s" % sorted(keys))
+    pos = status_positions(log, since=keys["PLAY"][0] + 1.5)
+    if len(pos) < 3:
+        return fail("radio_pause", "no sound after Play: %s" % pos[:3])
+    moved, took = pos[-1][1] - pos[0][1], pos[-1][0] - pos[0][0]
+    if abs(moved - took) > 1.5:
+        return fail("radio_pause", "after Play the sound moved %.1f s in %.1f s" % (moved, took))
+    ok("radio_pause", "still connected after 15 s paused, then sound in real time")
+
 def log_time(log, pattern):
     """[(epoch seconds, match)] of the client log lines matching pattern."""
     day = datetime.now().strftime("%Y-%m-%d ")
@@ -924,6 +951,7 @@ CHECKS = {
     "progress_sd": lambda c, w: check_replay_progress(c, w, "SD", "progress_sd", 120.0),
     "progress_hd": lambda c, w: check_replay_progress(c, w, "HD", "progress_hd", 120.0),
     "radio": check_radio,
+    "radio_pause": check_radio_pause,
     "pause_sd": lambda c, w: check_resume(c, w, "SD", "pause_sd", "PAUSE", "0:00:20"),
     "fastfwd_sd": lambda c, w: check_resume(c, w, "SD", "fastfwd_sd", "FORWARD", "0:00:20"),
     "fastfwd_hd": lambda c, w: check_resume(c, w, "HD", "fastfwd_hd", "FORWARD", "0:00:20"),

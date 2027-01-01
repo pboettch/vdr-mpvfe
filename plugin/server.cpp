@@ -607,10 +607,30 @@ bool cServer::Stalled(Client &c, int64_t now_us)
   if (ioctl(c.data, SIOCOUTQ, &outq) < 0)
     outq = 0;
   bool waiting = !c.data_out.empty() || outq > 0;
-  if (!waiting || outq < c.outq || c.progress_us == 0)  // 0: just connected
+  // Paused, a client does not read: its data waits for good.
+  auto trick = state_.find("trick");
+  bool paused = trick != state_.end() && trick->second == "TRICKSPEED 0";
+  if (!waiting || paused || outq < c.outq || c.progress_us == 0)  // 0: just connected
     c.progress_us = now_us;
   c.outq = outq;
+  // A client that plays with full buffers takes data only as fast as it
+  // plays, and TCP reopens its window only once much of the receive buffer
+  // is free: on a radio replay (no video, so no PACE) nothing moved on the
+  // wire for more than 10 s. Its position moves; CLOCK clients report it,
+  // the others are asked.
+  if (waiting && !c.ext_clock && now_us - c.progress_us > kStallUs / 2 &&
+      now_us - c.stc_asked_us >= 1000000) {
+    QueueControlLocked(c, "GETSTC");
+    c.stc_asked_us = now_us;
+  }
   return waiting && now_us - c.progress_us > kStallUs;
+}
+
+void cServer::NotePositionLocked(Client &c, int64_t pts)
+{
+  if (c.shown_pts >= 0 && pts != c.shown_pts)
+    c.progress_us = NowUs();
+  c.shown_pts = pts;
 }
 
 bool cServer::FlushOut(int fd, std::string &out)
@@ -820,6 +840,7 @@ void cServer::HandleLine(Client &c, const std::string &line)
     int64_t pts = -1;
     if (sscanf(line.c_str() + 4, "%" SCNd64, &pts) == 1) {
       std::lock_guard<std::mutex> lk(mtx_);
+      NotePositionLocked(c, pts);
       if (stc_waiting_ && !stc_done_) {
         stc_value_ = pts;
         stc_done_ = true;
@@ -832,6 +853,7 @@ void cServer::HandleLine(Client &c, const std::string &line)
     int speed = 0;
     if (sscanf(line.c_str() + 6, "%llu %lld %d %lld", &gen, &pts, &speed, &age) == 4) {
       std::lock_guard<std::mutex> lk(mtx_);
+      NotePositionLocked(c, pts);
       if (c.id == clock_client_)
         clock_.report(gen, pts, speed, age, NowUs());
     }
