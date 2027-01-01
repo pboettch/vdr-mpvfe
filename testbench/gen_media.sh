@@ -6,6 +6,7 @@
 #          open GOP: non-IDR keyframes with recovery points, B-frames
 #          (like broadcasts; matters for trick play)
 #   sd.ts  720x576 interlaced MPEG-2 + MP2, 25 fps
+#   hd2.ts hd.ts with the tracks in another order: MP2 first, E-AC-3 second
 # Constant mux rate so the mock server can pace them in real time.
 set -e
 out=${1:-"$(dirname "$0")/media"}
@@ -41,5 +42,10 @@ ffmpeg -hide_banner -loglevel error -y \
   -c:a mp2 -b:a 192k \
   -f mpegts -muxrate 5M -mpegts_service_id 2 \
   "$out/sd.ts"
+
+ffmpeg -hide_banner -loglevel error -y -i "$out/hd.ts" \
+  -map 0:v -map 0:a:1 -map 0:a:0 -c copy \
+  -f mpegts -muxrate 4M -mpegts_service_id 3 -mpegts_pmt_start_pid 0x84 \
+  "$out/hd2.ts"
 
 ls -l "$out"

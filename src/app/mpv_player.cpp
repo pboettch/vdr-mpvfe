@@ -141,6 +141,7 @@ bool MpvPlayer::init(std::string &error)
     error = std::string("mpv_initialize() failed: ") + mpv_error_string(r);
     return false;
   }
+  mpv_hook_add(mpv_, 0, "on_preloaded", 0);
   r = mpv_stream_cb_add_ro(mpv_, "vdrfe", this, stream_open);
   if (r < 0) {
     error = std::string("cannot register stream protocol: ") + mpv_error_string(r);
@@ -297,12 +298,40 @@ void MpvPlayer::run()
     case MPV_EVENT_FILE_LOADED:
       apid_dirty_ = true;
       break;
+    case MPV_EVENT_HOOK: {
+      auto *h = static_cast<mpv_event_hook *>(ev->data);
+      if (!std::strcmp(h->name, "on_preloaded") && !hook_pending_) {
+        hook_pending_  = true;
+        hook_id_       = h->id;
+        hook_deadline_ = std::chrono::steady_clock::now() + kAudioWait;
+      } else {
+        mpv_hook_continue(mpv_, h->id);
+      }
+      break;
+    }
     default:
       break;
     }
+    if (hook_pending_) {
+      // the current stream's audio PID, or nothing to wait for
+      bool known = apid_gen_ == loaded_gen_;
+      bool late  = std::chrono::steady_clock::now() >= hook_deadline_;
+      if (known || late || !current_file_ || !wait_audio_) {
+        if (late && !known && current_file_ && wait_audio_)
+          log(2, "no audio packet in stream " + std::to_string(loaded_gen_) +
+                     " yet: mpv picks the audio track");
+        apid_dirty_ = false;
+        apply_audio_pid();
+        mpv_hook_continue(mpv_, hook_id_);
+        hook_pending_ = false;
+      }
+    }
     if (osd_dirty_.exchange(false))
       render_osd();
-    if (apid_dirty_.exchange(false))
+    // a PID of the stream before a new one is not applied to it: the hook
+    // waits for the new stream's own
+    if (!hook_pending_ && apid_dirty_.exchange(false) &&
+        (apid_gen_ == loaded_gen_ || !wait_audio_))
       apply_audio_pid();
 
     auto now = std::chrono::steady_clock::now();
@@ -362,6 +391,7 @@ void MpvPlayer::run_script_keys()
 uint64_t MpvPlayer::restart_stream(const std::vector<uint8_t> &prefix)
 {
   uint64_t gen = buffer_.restart(prefix);
+  restart_gen_  = gen;
   current_file_ = false;  // the old one plays on until the new one is loaded
   shown_        = false;
   if (!opts_.stream_dump.empty()) {
@@ -414,6 +444,8 @@ void MpvPlayer::load_pending(uint64_t gen)
   current_file_ = false;
   want_entry_   = -1;
   loaded_gen_   = gen;
+  // I-frame trick play has no audio of its own, PES no PIDs
+  wait_audio_   = !iframes_ && !pes_;
   // mpv 0.38 added an index argument before the options
   const char *cmd[] = {"loadfile", pending_url_.c_str(), "replace", "-1",
                        pending_opts_.c_str(), nullptr};
@@ -521,6 +553,7 @@ void MpvPlayer::set_no_video(bool) {}
 void MpvPlayer::set_audio_pid(int pid)
 {
   pending_apid_ = pid;
+  apid_gen_     = restart_gen_.load();
   apid_dirty_   = true;
   if (mpv_)
     mpv_wakeup(mpv_);
@@ -566,7 +599,9 @@ void MpvPlayer::apply_audio_pid()
   mpv_free_node_contents(&list);
   if (id >= 0 && id != cur_selected) {
     log(2, "selecting audio track " + std::to_string(id) + " (pid " + std::to_string(pid) + ")");
-    mpv_set_property_async(mpv_, 0, "aid", MPV_FORMAT_INT64, &id);
+    // synchronous: in the on_preloaded hook it must be done before the
+    // hook continues
+    mpv_set_property(mpv_, "aid", MPV_FORMAT_INT64, &id);
   }
 }
 

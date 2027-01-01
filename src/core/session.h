@@ -54,6 +54,8 @@ public:
   virtual void set_audio_delay_ms(int ms) = 0;
   virtual void set_deinterlace(bool on) = 0;
   virtual void set_no_video(bool novideo) = 0;
+  // Audio PID of the stream since the last restart_stream, from its first
+  // audio packet on; again when VDR switches tracks.
   virtual void set_audio_pid(int pid) = 0;
   // Format of the streams that follow (from the next restart_stream on):
   // MPEG-TS, or PES (old recordings), which demuxers cannot reliably detect.
@@ -261,6 +263,7 @@ private:
   std::chrono::steady_clock::time_point held_until_{};
   std::chrono::steady_clock::time_point push_hold_until_{};  // key_sent()
   int      audio_pid_     = -1;
+  bool     audio_reported_ = false;  // audio_pid_ told for the current stream
   Stats    stats_;
   // CLOCK extension
   bool     clock_on_       = false;

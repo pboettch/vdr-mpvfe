@@ -21,6 +21,7 @@ struct FakePlayer : IPlayer {
   bool trick = false, iframes = false, iframe_audio = false, live = false,
        deint = false;
   int volume = -1, delay = 0, audio_pid = -1, osd_changes = 0, drain_result = 0;
+  int audio_pid_calls = 0;
   int64_t stc_value = 900000;
   std::vector<uint64_t> ended;
 
@@ -50,7 +51,11 @@ struct FakePlayer : IPlayer {
   void set_audio_delay_ms(int ms) override { delay = ms; }
   void set_deinterlace(bool on) override { deint = on; }
   void set_no_video(bool) override {}
-  void set_audio_pid(int pid) override { audio_pid = pid; }
+  void set_audio_pid(int pid) override
+  {
+    audio_pid = pid;
+    audio_pid_calls++;
+  }
   void set_stream_format(bool p) override { pes = p; }
   std::function<void()> during_stc;  // runs inside stc(): another thread's work
   int64_t stc() override
@@ -719,6 +724,28 @@ TEST(session_pushed_stc_reports_newest_trick_picture_in_tight_loop)
   for (int i = 0; i < 10; i++)
     f.s.handle_line("GETSTC");
   CHECK_EQ(f.s.stc_push_line(), std::string("STC 540000"));
+}
+
+TEST(session_reports_the_audio_pid_of_every_stream)
+{
+  // The player selects the audio track of a new stream before mpv opens
+  // its decoders, so it must know which PID belongs to the new stream, not
+  // only that the PID changed.
+  Fixture f;
+  f.frame(0, psi_with_audio(0x6a));
+  CHECK_EQ(f.player.audio_pid_calls, 0);  // the PMT alone says nothing
+  f.frame(376, audio_pes(800000));
+  CHECK_EQ(f.player.audio_pid, 0x101);
+  CHECK_EQ(f.player.audio_pid_calls, 1);
+  f.frame(564, audio_pes(803000));
+  CHECK_EQ(f.player.audio_pid_calls, 1);
+  // a new stream with the same track: told again at its first audio packet
+  f.s.handle_line("DISCARD 752 0");
+  f.frame(752, video_pes(900000));
+  CHECK_EQ(f.player.audio_pid_calls, 1);
+  f.frame(940, audio_pes(900000));
+  CHECK_EQ(f.player.audio_pid_calls, 2);
+  CHECK_EQ(f.player.audio_pid, 0x101);
 }
 
 TEST(session_passthrough_trick_play_fills_silence)

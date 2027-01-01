@@ -19,7 +19,9 @@ Client (`vdr-mpvfe`), for a stock xineliboutput server (VDR 2.6, 2.8):
 * VDR 2.8 "Pause at last mark": Play at the last mark pauses there with its
   picture shown, also over slow links
 * position requests answered ahead of time while VDR polls (slow links)
-* Dolby/DTS passthrough to a receiver (`--passthrough`)
+* Dolby/DTS passthrough to a receiver (`--passthrough`); a new stream
+  starts on VDR's audio track, not on the previous stream's track number
+  (mpv switched tracks after recording -> live TV or a channel change)
 * reconnect, LAN discovery; Linux, Windows and macOS builds
 * macOS: the video window opens (Cocoa event loop on the main thread;
   after a patch by stegro)

@@ -62,13 +62,13 @@ def fail(msg):
     sys.exit(1)
 
 
-def start_mock(media, work, name, extra=()):
+def start_mock(media, work, name, extra=(), channels=("hd.ts", "sd.ts")):
     """Start a mock server; returns (process, port, event log path)."""
     port_file = os.path.join(work, name + ".port")
     mock_log = os.path.join(work, name + ".log")
-    mock = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "mockvdr.py"),
-                             os.path.join(media, "hd.ts"), os.path.join(media, "sd.ts"),
-                             "--port", "0", "--port-file", port_file, "--log", mock_log,
+    mock = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "mockvdr.py")] +
+                            [os.path.join(media, c) for c in channels] +
+                            ["--port", "0", "--port-file", port_file, "--log", mock_log,
                              "--quiet"] + list(extra), stderr=subprocess.DEVNULL)
     for _ in range(100):
         if os.path.exists(port_file) and open(port_file).read().strip():
@@ -258,6 +258,46 @@ def check_passthrough(client, media, work):
         fail("passthrough: %d bytes of audio, %d IEC 61937 bursts, data types %s "
              "(want E-AC3 bursts, type 21)" % (len(data), len(bursts), sorted(types)))
     print("passthrough: ok (%d E-AC3 bursts)" % len(bursts))
+
+
+def check_passthrough_track_order(client, media, work):
+    """--passthrough and VDR's Dolby track at another place in the PMT after
+    a stream change (recording -> live TV, channel switch): mpv numbers the
+    tracks in PMT order and starts a new file on the previous file's track
+    number, a track VDR sends no data for. The client selects VDR's track
+    before mpv sets up decoders and output: no track switch, and the audio
+    output opened once (a switch afterwards can reopen it, which stalls
+    passthrough on PipeWire, lessons.md)."""
+    mock, port, mock_log = start_mock(media, work, "passthrough-order", ["--dolby"],
+                                      channels=("hd.ts", "hd2.ts"))
+    try:
+        global CLIENT_LOG
+        CLIENT_LOG = os.path.join(work, "passthrough-order-client.log")
+        with open(CLIENT_LOG, "w") as log:
+            rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
+                                  "--passthrough=eac3", "-vv", "--no-reconnect",
+                                  "--keys=vdr", "--exit-after", "11", "--script-keys",
+                                  "sleep:3000,CHANNEL_UP,sleep:3000,CHANNEL_UP,sleep:3000"]
+                                 + os.environ.get("VDRFE_ARGS", "").split(),
+                                 stdout=log, stderr=subprocess.STDOUT, timeout=60)
+    finally:
+        mock.terminate()
+        mock.wait()
+    if rc != 0:
+        fail("passthrough track order: client exit code %d" % rc)
+    lines = open(CLIENT_LOG, errors="replace").read().splitlines()
+    restarts = [l for l in lines if "stream restart" in l]
+    opened = [l for l in lines if "AO: [" in l]
+    switched = [l for l in lines if "Track switched" in l]
+    if len(restarts) < 3:
+        fail("passthrough track order: %d streams, want 3 (two channel switches)" %
+             len(restarts))
+    if not opened or "spdif-eac3" not in opened[0]:
+        fail("passthrough track order: no E-AC3 passthrough output: %s" % opened[:1])
+    if switched or len(opened) != 1:
+        fail("passthrough track order: %d audio track switches after a stream start, "
+             "audio output opened %d times" % (len(switched), len(opened)))
+    print("passthrough track order: ok")
 
 
 def check_passthrough_trick(client, media, work):
@@ -670,6 +710,7 @@ def main():
     check_last_mark_slow_link(client, media, work)
     check_passthrough(client, media, work)
     check_passthrough_trick(client, media, work)
+    check_passthrough_track_order(client, media, work)
     check_still_skip(client, media, work)
     check_mark_jump_last_mark(client, media, work)
     check_mark_jump_last_mark(client, media, work, slow=True)

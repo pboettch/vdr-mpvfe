@@ -128,6 +128,8 @@ void Session::restart_locked(const std::vector<uint8_t> &prefix)
   need_psi_       = true;   // if the new data is TS (decided on arrival)
   stream_started_ = false;  // live TV is TS, old recordings PES: check again
   gen_pts_        = -1;
+  audio_reported_ = false;  // again with the new stream's first audio packet
+  psi_.forget_active_audio();
   retime_.reset_timeline();
   silent_.reset();
   push_hold_until_ = {};  // the flush has arrived: positions are fresh again
@@ -731,9 +733,12 @@ void Session::handle_frame(DataFrame &&f)
     }
     if (ts_mode_) {
       psi_.feed(f.payload.data(), f.payload.size());
+      // audio_pid_ outlives a flush: trick play silence needs the track of
+      // the stream before it
       int apid = psi_.active_audio_pid();
-      if (apid != audio_pid_) {
-        audio_pid_ = apid;
+      if (apid >= 0 && (apid != audio_pid_ || !audio_reported_)) {
+        audio_pid_      = apid;
+        audio_reported_ = true;
         player_.set_audio_pid(apid);
       }
     }

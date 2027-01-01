@@ -146,6 +146,7 @@ class Channel:
             self.data = f.read()
         self.data = self.data[:len(self.data) // 188 * 188]
         self.audio_pids = []
+        self.dolby_pids = set()  # AC-3 and E-AC-3
         self.video_pid = None
         self.header = b""
         self._scan()
@@ -173,8 +174,15 @@ class Channel:
                     st = pkt[q]
                     epid = ((pkt[q + 1] & 0x1f) << 8) | pkt[q + 2]
                     eil = ((pkt[q + 3] & 0x0f) << 8) | pkt[q + 4]
+                    descs = pkt[q + 5:q + 5 + eil]
+                    tags = set()
+                    while len(descs) >= 2:
+                        tags.add(descs[0])
+                        descs = descs[2 + descs[1]:]
                     if st in (0x03, 0x04, 0x0f, 0x11, 0x81, 0x87, 0x06):
                         self.audio_pids.append(epid)
+                        if st in (0x81, 0x87) or tags & {0x6a, 0x7a}:
+                            self.dolby_pids.add(epid)
                     elif st in (0x01, 0x02, 0x1b, 0x24) and self.video_pid is None:
                         self.video_pid = epid
                     q += 5 + eil
@@ -243,6 +251,7 @@ class MockVdr:
         self.channels = [Channel(p, i + 1) for i, p in enumerate(args.media)]
         self.cur = 0
         self.audio_idx = 0
+        self.pick_dolby()
         self.clients = {}
         self.next_id = 0
         self.lock = threading.RLock()
@@ -635,11 +644,22 @@ class MockVdr:
             elif delay < -1 - self.args.read_ahead:
                 t_next = time.monotonic()
 
+    def pick_dolby(self):
+        """--dolby: VDR with "Use Dolby Digital" selects the channel's AC-3
+        or E-AC-3 track, wherever the PMT lists it."""
+        ch = self.channels[self.cur]
+        if self.args.dolby:
+            for i, pid in enumerate(ch.audio_pids):
+                if pid in ch.dolby_pids:
+                    self.audio_idx = i
+                    break
+
     def switch_channel(self, delta):
         with self.lock:
             self.cur = (self.cur + delta) % len(self.channels)
             self._switched = True
             ch = self.channels[self.cur]
+            self.pick_dolby()
             self.clear()
             self.send_data(self.pos, ch.header)
             self.pos += len(ch.header)
@@ -1108,6 +1128,9 @@ def main():
     ap.add_argument("--ext", action="store_true",
                     help="offer the mpvfe plugin's CLOCK extension and answer position "
                          "requests from the client's reports instead of GETSTC")
+    ap.add_argument("--dolby", action="store_true",
+                    help="select a channel's AC-3/E-AC-3 track on a channel switch, as VDR "
+                         "does with 'Use Dolby Digital'")
     ap.add_argument("--skip", type=float, default=15.0,
                     help="skip distance of keys 1/3 and Green/Yellow in seconds")
     args = ap.parse_args()
