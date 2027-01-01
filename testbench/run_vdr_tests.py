@@ -20,6 +20,7 @@ them).
 import glob
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -57,6 +58,9 @@ KNOWN_BY_PLUGIN = {"xineliboutput": {
     "pes_progress": "as progress_sd (the same recording as PES)",
     "pes_fastfwd": "as fastfwd_sd (the same recording as PES)",
     "clock_client": "xineliboutput has no --clock-client: the first answer wins",
+    "frozen_clock_hd": "not checked: the check is for the mpvfe plugin's closing of a frozen "
+                       "client",
+    "frozen_other_hd": "as frozen_clock_hd",
     "still_skip_sd": "as progress_sd: VDR skips from the frame it takes as shown, far ahead",
     "still_skip_hd": "as progress_hd: VDR skips from the frame it takes as shown, ahead",
     "jump_hd": "as progress_hd: VDR jumps from the frame it takes as shown, ahead",
@@ -579,6 +583,56 @@ def check_join_paused(client, work, rec, check):
        % (resumed - paused[-1]))
 
 
+def check_frozen_client(client, work, rec, check, freeze_clock):
+    """Two clients replay a recording and one of them freezes (SIGSTOP, as a
+    suspended machine or a hung process): replay goes on for the other one.
+    The mpvfe plugin waited for every client's data queue, or for the
+    frozen clock client's reports (PACE), and replay stopped for everyone
+    until the frozen one went away (vdr-portal.de thread 137622, 2027-01)."""
+    if PLUGIN != "mpvfe":
+        return fail(check, "not checked with this plugin")
+    n = recordings()[rec]
+    a, log_a, _ = run_client(client, work, check + "-a", "sleep:1000", 70)
+    time.sleep(2)
+    b, log_b, _ = run_client(client, work, check + "-b", "sleep:1000", 70)
+    time.sleep(2)
+    clock, clients = clock_client_id(None)
+    svdrp.command(["PLAY %d 0:00:20" % n])
+    time.sleep(4)
+    frozen, watcher, log = (a, b, log_b) if freeze_clock else (b, a, log_a)
+    frozen.send_signal(signal.SIGSTOP)
+    t_stop = time.time()
+    watcher.wait()
+    t_end = time.time()
+    frozen.send_signal(signal.SIGCONT)
+    try:
+        frozen.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        frozen.kill()
+        frozen.wait()
+    svdrp.command(["HITK Stop"])
+    if len(clients) != 2 or clock != min(clients):
+        return fail(check, "not two clients, the first with the clock: %s %s" % (clock, clients))
+    before = status_positions(log, since=t_stop - 3)
+    if not before or before[0][0] > t_stop:
+        return fail(check, "no replay before the freeze")
+    after = status_positions(log, since=t_end - 15)
+    if len(after) < 3:
+        return fail(check, "replay stopped for good when the other client froze")
+    moved, took = after[-1][1] - after[0][1], after[-1][0] - after[0][0]
+    if abs(moved - took) > 1.0:
+        return fail(check, "at the end the picture moved %.1f s in %.1f s" % (moved, took))
+    # longest time the picture stood after the freeze
+    stood, since = 0.0, None
+    for (t, p), (t1, p1) in zip(before, before[1:]):
+        if p1 - p < 0.5 * (t1 - t):
+            since = t if since is None else since
+            stood = max(stood, t1 - since)
+        else:
+            since = None
+    ok(check, "replay went on; it stood for %.0f s after the freeze" % stood)
+
+
 def check_fastfwd_fields(client, work, rec, check):
     """Fast forward through pictures in two PES each (interlaced HD coded
     as fields): a steady flow of whole pictures, none the decoder rejects,
@@ -894,6 +948,8 @@ CHECKS = {
     "pes_pause": lambda c, w: check_resume(c, w, "PES", "pes_pause", "PAUSE", "0:00:20"),
     "pes_fastfwd": lambda c, w: check_resume(c, w, "PES", "pes_fastfwd", "FORWARD", "0:00:20"),
     "clock_client": check_clock_client,
+    "frozen_clock_hd": lambda c, w: check_frozen_client(c, w, "HD", "frozen_clock_hd", True),
+    "frozen_other_hd": lambda c, w: check_frozen_client(c, w, "HD", "frozen_other_hd", False),
     "soak": check_soak,
 }
 # run only when named

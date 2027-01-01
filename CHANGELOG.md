@@ -31,6 +31,8 @@ mpvfe server plugin (experimental, replaces xineliboutput's server side):
   read-ahead limited to 3 s of playing time (progress display within
   0.1 s, no 1024-frame limit)
 * several clients; `--clock-client` picks the one whose position counts
+* a client that takes none of its data for 10 s is closed: a frozen client
+  stopped replay for all of them
 * a client connecting while a menu is open gets all of it
 * smooth fast forward/rewind with interlaced HD coded as fields (PAFF)
 * a client joining a paused replay plays on after Play

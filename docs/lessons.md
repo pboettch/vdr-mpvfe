@@ -292,6 +292,18 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   vdr-fbfe with `--video=none` and xine drivers without ARGB layers announce no
   `INFO ARGBOSD`.
 
+- **One frozen client stopped replay for every client** (real VDR 2.8.4, 2027-01-01): a
+  vdr-mpvfe on another machine stopped reading (829 KB unsent in the kernel, 2.1 MB in its
+  plugin queue), and `Poll` waits until every client's queue has room, so replay stood after
+  3-8 s on the other clients, with "Audio device underrun" in their logs. Live TV drops data
+  for such a client instead. Had the frozen one been the clock client, PACE alone would have
+  held VDR: it hands out 3 s, which fit into the socket buffer, so the plugin queue stays
+  empty; only the kernel's unsent bytes (`SIOCOUTQ`) show it. The plugin now closes a client
+  that takes none of its waiting data (plugin queue or kernel) for 10 s. Its clock starts
+  when it connects: a first version counted from 0, and a client joining live TV or a paused
+  replay (data already waiting for it) was closed at once (bench `live_join`,
+  `join_paused_hd`).
+
 ## mpv, libmpv and ffmpeg
 
 - **Probing**: `demuxer-lavf-probe-info=nostreams`, small probesize and `analyzeduration` 0.5

@@ -7,9 +7,11 @@
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <linux/sockios.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -37,6 +39,11 @@ namespace {
 constexpr size_t kMaxLine = 4096;
 constexpr size_t kMaxCtrlOut = 16 * 1024 * 1024;   // OSD bitmaps included
 constexpr int kMaxOverflows = 100;
+// A client that takes none of its waiting data for this long is frozen
+// (suspended machine, hung process): it is closed. In replay VDR waits for
+// every client's queue, so one such client stopped replay for all of them.
+// vdr-mpvfe reconnects by itself.
+constexpr int64_t kStallUs = 10 * 1000000;
 // The protocol version clients check for (vdr-sxfe warns on a mismatch).
 constexpr const char *kProtocolName = "xineliboutput-2.3.0";
 constexpr uint8_t kStreamVdr = 0x00, kStreamControl = 0xff;
@@ -222,8 +229,10 @@ void cServer::Play(const uint8_t *data, size_t len)
       // Live TV does not wait for slow clients (VDR cannot either).
       if (++c->overflows == 1 || c->overflows % 50 == 0)
         isyslog("mpvfe: client %d: queue overflow, data dropped", c->id);
-      if (c->overflows > kMaxOverflows)
+      if (c->overflows > kMaxOverflows) {
         c->dead = true;
+        c->dead_why = "too many queue overflows";
+      }
       dropped_bytes_ += len;
       continue;
     }
@@ -500,8 +509,12 @@ void cServer::Action()
       for (auto &c : clients_) {
         if (!c)
           continue;
+        if (!c->dead && c->data >= 0 && Stalled(*c, NowUs())) {
+          c->dead = true;
+          c->dead_why = "took none of its data for 10 s, closed";
+        }
         if (c->dead) {
-          CloseClientLocked(c->id, "too many queue overflows");
+          CloseClientLocked(c->id, c->dead_why);
           continue;
         }
         add(c->ctrl, POLLIN | (c->ctrl_out.empty() ? 0 : POLLOUT), kCtrl, c->id);
@@ -586,6 +599,20 @@ void cServer::Action()
   }
 }
 
+bool cServer::Stalled(Client &c, int64_t now_us)
+{
+  // Data the client has not read yet may all be in the kernel: PACE lets
+  // VDR hand out only 3 s, which fit into the socket buffer.
+  int outq = 0;
+  if (ioctl(c.data, SIOCOUTQ, &outq) < 0)
+    outq = 0;
+  bool waiting = !c.data_out.empty() || outq > 0;
+  if (!waiting || outq < c.outq || c.progress_us == 0)  // 0: just connected
+    c.progress_us = now_us;
+  c.outq = outq;
+  return waiting && now_us - c.progress_us > kStallUs;
+}
+
 bool cServer::FlushOut(int fd, std::string &out)
 {
   while (!out.empty()) {
@@ -605,6 +632,8 @@ bool cServer::FlushData(Client &c)
     if (w < 0)
       return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
     c.data_off += size_t(w);
+    if (w > 0)
+      c.progress_us = NowUs();
     if (c.data_off == f.size()) {
       c.data_queued -= f.size();
       c.data_out.pop_front();

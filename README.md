@@ -68,6 +68,9 @@ With the mpvfe server plugin, measured in the container test bench (VDR
   vdr-mpvfe, get the timing master role as with xineliboutput, and a true
   color OSD reduced to 256 colors if their video driver has no ARGB
   overlays
+* a client that takes none of its data for 10 s (a suspended machine, a
+  hung process) is closed, so it cannot stop replay for the others;
+  vdr-mpvfe reconnects by itself
 * a client that connects while a menu is open gets all of it
 * cutting marks, still pictures, jumps and PES recordings checked as well
 
