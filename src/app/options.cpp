@@ -347,6 +347,15 @@ bool use_xwayland(const Options &o, bool wayland, bool x11)
   return true;
 }
 
+bool opens_window(const Options &o)
+{
+  std::string vo = o.vo;
+  for (const auto &kv : o.mpv_options)  // applied after --vo
+    if (kv.first == "vo")
+      vo = kv.second;
+  return vo.substr(0, vo.find(',')) != "null";
+}
+
 bool loadfile_takes_index(const std::string &mpv_version)
 {
   size_t p = mpv_version.find_first_of("0123456789");

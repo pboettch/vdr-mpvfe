@@ -436,6 +436,14 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   `gpu-context=x11egl` instead broke `-o gpu-api=vulkan` (mpv fell back to `xv`). mpv parses X
   geometry like X does, including `+-40` (40 px above the top edge), and puts it into
   WM_NORMAL_HINTS.
+- **macOS: libmpv opens no window unless the main thread runs the Cocoa event loop**: mpv's
+  macOS outputs (`--vo=gpu-next`, `gpu`) create and drive their window through AppKit from
+  the main thread, so with the client's own loop there (`player.run()`) no window came up
+  (reported by stegro on vdr-portal.de, 2026-12). The client now runs on a worker thread and
+  `main()` runs `[NSApp run]` (`src/app/macos_app.mm`), as a regular app (Dock icon, keyboard
+  focus); when the client is done it stops the loop from the main queue and posts a dummy
+  event, because `run` looks at the stop flag only after an event. Skipped with `--vo=null`,
+  and `--version`/`--help` return before it.
 - **KWin (KDE Plasma, Wayland session) keeps new windows inside the screen**: a window asked
   at y = -40 lands at y = 960, whatever the hints (`PPosition` as mpv, `USPosition` plus
   `XMoveWindow` after mapping as vdr-sxfe; checked with a plain Xlib window). Users who placed

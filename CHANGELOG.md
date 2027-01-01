@@ -21,6 +21,8 @@ Client (`vdr-mpvfe`), for a stock xineliboutput server (VDR 2.6, 2.8):
 * position requests answered ahead of time while VDR polls (slow links)
 * Dolby/DTS passthrough to a receiver (`--passthrough`)
 * reconnect, LAN discovery; Linux, Windows and macOS builds
+* macOS: the video window opens (Cocoa event loop on the main thread;
+  after a patch by stegro)
 
 mpvfe server plugin (experimental, replaces xineliboutput's server side):
 

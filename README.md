@@ -48,8 +48,8 @@ Client, with either server plugin:
   2 s. Against a real VDR 2.6.9 with answers delayed 40 ms, VDR got its
   position ~500 times a second instead of 23
 * automatic reconnect, server discovery on the LAN
-* Linux (Wayland, X11), Windows and macOS builds (macOS: built and unit
-  tested by CI only)
+* Linux (Wayland, X11), Windows and macOS builds (macOS: playback
+  reported to work with `--vo=gpu-next`)
 
 With the mpvfe server plugin, measured in the container test bench (VDR
 2.6.9 and 2.8.4, generated 2 min recordings) and on a real VDR 2.8.4:
@@ -144,8 +144,8 @@ sudo cmake --install build                 # /usr/local/bin/vdr-mpvfe
 ```
 
 CI builds a Windows package (executable plus DLLs) and a macOS arm64
-package (executable plus dylibs) as artifacts; playback on a Mac has not
-been tested yet. CMake options: `VDRFE_BUILD_CLIENT` (OFF: the core and
+package (executable plus dylibs) as artifacts; playback on a Mac (picture,
+sound, OSD) was reported to work with `--vo=gpu-next`. CMake options: `VDRFE_BUILD_CLIENT` (OFF: the core and
 its tests only, no libmpv), `VDRFE_BUILD_TESTS`, `VDRFE_SANITIZE`.
 
 ### Server plugin

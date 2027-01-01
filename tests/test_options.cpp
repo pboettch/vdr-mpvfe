@@ -200,3 +200,25 @@ TEST(options_mpv_loadfile_syntax_by_version)
   CHECK(loadfile_takes_index("mpv 1.0.0"));
   CHECK(loadfile_takes_index("mpv git-unknown"));
 }
+
+TEST(options_window_unless_null_output)
+{
+  Options def;
+  CHECK_EQ(parse({"vdr"}, def), 0);
+  CHECK(opens_window(def));
+  Options gpu;
+  CHECK_EQ(parse({"--vo=gpu-next", "vdr"}, gpu), 0);
+  CHECK(opens_window(gpu));
+  Options null;
+  CHECK_EQ(parse({"--vo=null", "vdr"}, null), 0);
+  CHECK(!opens_window(null));
+  Options list;
+  CHECK_EQ(parse({"--vo=null,", "vdr"}, list), 0);
+  CHECK(!opens_window(list));
+  Options opt;  // -o is applied after --vo
+  CHECK_EQ(parse({"--vo=null", "-o", "vo=gpu", "vdr"}, opt), 0);
+  CHECK(opens_window(opt));
+  Options opt_null;
+  CHECK_EQ(parse({"-o", "vo=null", "vdr"}, opt_null), 0);
+  CHECK(!opens_window(opt_null));
+}
