@@ -5,6 +5,7 @@ Priority: optional
 Maintainer: Patrick Boettcher <p@yai.se>
 Build-Depends: debhelper-compat (= 13),
                cmake,
+               pkgconf,
                vdr-dev (>= 2.6),
 Standards-Version: 4.7.2
 Rules-Requires-Root: no
