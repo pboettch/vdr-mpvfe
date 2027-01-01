@@ -25,6 +25,15 @@ export CXXFLAGS = $(call PKGCFG,cxxflags)
 
 APIVERSION = $(call PKGCFG,apiversion)
 
+# Without pkg-config or vdr.pc every value above is empty, and the plugin
+# was built anyway and installed as /libvdr-mpvfe.so. (isolated package
+# builds without pkg-config: sbuild, debspawn).
+ifeq ($(filter clean,$(MAKECMDGOALS)),)
+ifeq ($(APIVERSION),)
+$(error VDR's pkg-config data not found: install pkg-config and vdr-dev, or set VDRDIR to the VDR source directory)
+endif
+endif
+
 -include $(PLGCFG)
 
 SOFILE = libvdr-$(PLUGIN).so
@@ -34,6 +43,8 @@ CORE = ../src/core
 INCLUDES += -I$(CORE)
 DEFINES += -DPLUGIN_NAME_I18N='"$(PLUGIN)"' -DMPVFE_VERSION='"$(FULLVERSION)"' -DMPVFE_RELEASE='"$(VERSION)"'
 CXXFLAGS += -std=gnu++17 -Wall -Wextra -Wno-unused-parameter
+# A shared object; VDR's Make.config usually has -fPIC, but not always.
+CXXFLAGS += -fPIC
 
 SRCS = mpvfe.cpp device.cpp server.cpp osd.cpp clock.cpp
 CORE_SRCS = $(CORE)/rle.cpp $(CORE)/osd_command.cpp $(CORE)/quantize.cpp

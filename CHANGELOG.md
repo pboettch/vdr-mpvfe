@@ -36,4 +36,7 @@ mpvfe server plugin (experimental, replaces xineliboutput's server side):
   (the client reported the old stream's position for the new one)
 
 Debian package of the plugin (`debian/`, `vdr-plugin-mpvfe`), installed
-disabled next to xineliboutput.
+disabled next to xineliboutput. It builds in isolated environments (sbuild,
+debspawn): pkg-config is a build dependency, the Makefile stops when VDR's
+pkg-config data is missing instead of installing `/libvdr-mpvfe.so.`, and
+the plugin is compiled with `-fPIC` (reported on vdr-portal.de).
