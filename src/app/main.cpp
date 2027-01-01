@@ -2,6 +2,9 @@
 //
 // vdr-mpvfe: remote frontend for vdr-plugin-xineliboutput based on libmpv.
 #include "connection.h"
+#ifdef __APPLE__
+#  include "macos_app.h"
+#endif
 #include "mpv_player.h"
 #include "options.h"
 #include "session.h"
@@ -43,39 +46,9 @@ void log_msg(int level, const std::string &msg)
                msg.c_str());
 }
 
-} // namespace
-
-int main(int argc, char **argv)
+// Everything after the options: connect, play, reconnect until the player quits.
+int run_client(Options &opts)
 {
-#ifdef __GLIBC__
-  // glibc gives each thread that allocates its own arena (up to 8 per
-  // core), and mpv starts new decoder and demuxer threads for every stream:
-  // with many channel switches and replays the memory freed in one arena
-  // is not reused by the next stream's threads, and the client grew by
-  // about 10 MB per 100 s of zapping and trick play (container soak). Two
-  // arenas kept it flat. MALLOC_ARENA_MAX in the environment wins.
-  if (!std::getenv("MALLOC_ARENA_MAX"))
-    mallopt(M_ARENA_MAX, 2);
-#endif
-  // libmpv requires the C numeric locale
-  std::setlocale(LC_NUMERIC, "C");
-
-  Options opts;
-  if (int rc = parse_options(argc, argv, opts))
-    return rc == 1 ? 0 : rc;
-  g_verbose = opts.verbose;
-
-#ifndef _WIN32
-  // Wayland does not let a window choose its position: when one is asked
-  // for, mpv opens the window through X11 (Xwayland), which the compositor
-  // places as asked. Without WAYLAND_DISPLAY mpv skips its Wayland outputs
-  // and keeps its usual choice otherwise (forcing gpu-context=x11egl broke
-  // -o gpu-api=vulkan). Done before any thread starts.
-  if (use_xwayland(opts, std::getenv("WAYLAND_DISPLAY"), std::getenv("DISPLAY"))) {
-    unsetenv("WAYLAND_DISPLAY");
-    log_msg(1, "window position given: using X11 (Xwayland), Wayland windows cannot be placed");
-  }
-#endif
   net::init();
 
   if (opts.host.empty()) {
@@ -237,4 +210,47 @@ int main(int argc, char **argv)
                  ", GETSTC " + std::to_string(st.stc_polls) + ", STC pushed " +
                  std::to_string(st.stc_pushes) + ", held " + std::to_string(st.stc_held));
   return exit_code;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+#ifdef __GLIBC__
+  // glibc gives each thread that allocates its own arena (up to 8 per
+  // core), and mpv starts new decoder and demuxer threads for every stream:
+  // with many channel switches and replays the memory freed in one arena
+  // is not reused by the next stream's threads, and the client grew by
+  // about 10 MB per 100 s of zapping and trick play (container soak). Two
+  // arenas kept it flat. MALLOC_ARENA_MAX in the environment wins.
+  if (!std::getenv("MALLOC_ARENA_MAX"))
+    mallopt(M_ARENA_MAX, 2);
+#endif
+  // libmpv requires the C numeric locale
+  std::setlocale(LC_NUMERIC, "C");
+
+  Options opts;
+  if (int rc = parse_options(argc, argv, opts))
+    return rc == 1 ? 0 : rc;
+  g_verbose = opts.verbose;
+
+#ifndef _WIN32
+  // Wayland does not let a window choose its position: when one is asked
+  // for, mpv opens the window through X11 (Xwayland), which the compositor
+  // places as asked. Without WAYLAND_DISPLAY mpv skips its Wayland outputs
+  // and keeps its usual choice otherwise (forcing gpu-context=x11egl broke
+  // -o gpu-api=vulkan). Done before any thread starts.
+  if (use_xwayland(opts, std::getenv("WAYLAND_DISPLAY"), std::getenv("DISPLAY"))) {
+    unsetenv("WAYLAND_DISPLAY");
+    log_msg(1, "window position given: using X11 (Xwayland), Wayland windows cannot be placed");
+  }
+#endif
+
+#ifdef __APPLE__
+  // mpv drives its window from the main thread and the Cocoa event loop
+  // there; without a window (--vo=null) there is nothing to drive.
+  if (opens_window(opts))
+    return run_with_cocoa_loop([&] { return run_client(opts); });
+#endif
+  return run_client(opts);
 }

@@ -69,6 +69,9 @@ std::vector<std::pair<std::string, std::string>> audio_mpv_options(const Options
 // position. wayland/x11: WAYLAND_DISPLAY / DISPLAY are set.
 bool use_xwayland(const Options &o, bool wayland, bool x11);
 
+// Does mpv open a window? Not with --vo=null (or -o vo=null, which wins).
+bool opens_window(const Options &o);
+
 // Does this mpv (its "mpv-version" property, e.g. "mpv v0.42.0" or
 // "mpv 0.37.0") take the loadfile index argument (mpv >= 0.38)? Unknown
 // versions are assumed new.
