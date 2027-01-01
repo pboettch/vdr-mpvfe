@@ -300,6 +300,14 @@ void MpvPlayer::run()
       break;
     case MPV_EVENT_HOOK: {
       auto *h = static_cast<mpv_event_hook *>(ev->data);
+      if (!std::strcmp(h->name, "on_preloaded")) {
+        // the demuxer recognized this stream: a restart may end it now
+        if (char *path = mpv_get_property_string(mpv_, "stream-open-filename")) {
+          if (const char *g = std::strstr(path, "://"))
+            buffer_.opened(std::strtoull(g + 3, nullptr, 10));
+          mpv_free(path);
+        }
+      }
       if (!std::strcmp(h->name, "on_preloaded") && !hook_pending_) {
         hook_pending_  = true;
         hook_id_       = h->id;
@@ -597,7 +605,11 @@ void MpvPlayer::apply_audio_pid()
     }
   }
   mpv_free_node_contents(&list);
-  if (id >= 0 && id != cur_selected) {
+  // mpv shows a selection made in the on_preloaded hook in track-list
+  // only once the file is loaded: not twice for one stream
+  if (id >= 0 && id != cur_selected && !(id == applied_aid_ && loaded_gen_ == applied_gen_)) {
+    applied_aid_ = id;
+    applied_gen_ = loaded_gen_;
     log(2, "selecting audio track " + std::to_string(id) + " (pid " + std::to_string(pid) + ")");
     // synchronous: in the on_preloaded hook it must be done before the
     // hook continues

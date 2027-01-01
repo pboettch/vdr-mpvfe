@@ -99,6 +99,8 @@ private:
   std::atomic<uint64_t> restart_gen_{0};  // last restart_stream
   std::atomic<uint64_t> apid_gen_{0};     // stream that pending_apid_ is from
   std::atomic<bool>     wait_audio_{false};  // the last loadfile has audio to wait for
+  int64_t  applied_aid_  = -1;  // last aid set, and for which stream
+  uint64_t applied_gen_  = 0;
   bool     hook_pending_ = false;
   uint64_t hook_id_      = 0;
   std::chrono::steady_clock::time_point hook_deadline_;

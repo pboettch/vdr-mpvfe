@@ -26,6 +26,7 @@ TEST(buffer_restart_gives_eof_to_old_reader)
 {
   StreamBuffer b;
   uint64_t g1 = b.restart({});
+  b.opened(g1);
   std::atomic<int64_t> r{-99};
   std::thread t([&] {
     uint8_t out[8];
@@ -42,6 +43,30 @@ TEST(buffer_restart_gives_eof_to_old_reader)
   uint8_t out[4];
   CHECK_EQ(b.read(g2, out, 4), int64_t(1));
   CHECK_EQ(int(out[0]), 9);
+}
+
+TEST(buffer_unopened_generation_waits_for_cancel)
+{
+  // replaced before mpv recognized it: no end-of-file (mpv would fail the
+  // file and go idle), the next loadfile cancels the read
+  StreamBuffer b;
+  uint64_t g1 = b.restart({1});
+  uint8_t out[8];
+  CHECK_EQ(b.read(g1, out, 8), int64_t(1));
+  std::atomic<int64_t> r{-99};
+  std::thread t([&] { r = b.read(g1, out, 8); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  b.restart({9});
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  CHECK_EQ(int64_t(r), int64_t(-99));  // still waiting
+  b.cancel(g1);
+  t.join();
+  CHECK_EQ(int64_t(r), int64_t(-1));
+  // once opened, a replaced generation ends at once
+  uint64_t g3 = b.restart({});
+  b.opened(g3);
+  b.restart({});
+  CHECK_EQ(b.read(g3, out, 8), int64_t(0));
 }
 
 TEST(buffer_writer_blocks_when_full)

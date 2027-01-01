@@ -46,7 +46,11 @@ int64_t StreamBuffer::read(uint64_t gen, uint8_t *dst, size_t len)
 {
   std::unique_lock<std::mutex> lk(mutex_);
   cond_.wait(lk, [&] {
-    return closed_ || gen != gen_ || bytes_ > 0 || eof_gen_ == gen || cancel_gen_ == gen;
+    if (closed_ || cancel_gen_ == gen)
+      return true;
+    if (gen != gen_)
+      return gen <= opened_gen_;  // not opened yet: wait for the cancel
+    return bytes_ > 0 || eof_gen_ == gen;
   });
   if (cancel_gen_ == gen)
     return -1;
@@ -69,6 +73,13 @@ int64_t StreamBuffer::read(uint64_t gen, uint8_t *dst, size_t len)
   bytes_ -= done;
   cond_.notify_all();
   return int64_t(done);
+}
+
+void StreamBuffer::opened(uint64_t gen)
+{
+  std::lock_guard<std::mutex> lk(mutex_);
+  opened_gen_ = std::max(opened_gen_, gen);
+  cond_.notify_all();
 }
 
 void StreamBuffer::set_eof(uint64_t gen)

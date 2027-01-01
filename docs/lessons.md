@@ -339,6 +339,17 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   stream started on the recording's track number (an MP3 track without data), and the AC-3
   track was selected 0.1 s later (next entry). That run kept one output and played, so what
   made mpv reopen in the stalled runs is not proven.
+  With that fixed (the track chosen before decoders exist), Stop alone kept one output, but
+  Stop and a channel 0.3 s later still stalled: the stream of the Stop had only a few bytes
+  when the next DISCARD came, mpv read end-of-file while probing it ("Failed to recognize
+  file format"), went idle, and closed the output; the channel's first data came 0.9 s later
+  and mpv opened a new output, which stood. Stalled in all five such changes of that run.
+- **A stream replaced before mpv opened it must not end**: its reader waits until the next
+  `loadfile` cancels it (the stream callback's `cancel_fn`); mpv then aborts the open ("Opening
+  failed or was aborted") and goes straight to the next file, with the output kept. Only a
+  stream mpv has opened (its `on_preloaded` hook ran) ends at once on a restart, so that
+  `keep-open` shows its last picture. The mock reproduces it with Stop (`stop_replay`: PAT/PMT,
+  then no data for 1.2 s, also for a channel switched to meanwhile).
 
 ## mpv, libmpv and ffmpeg
 

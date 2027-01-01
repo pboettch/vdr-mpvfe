@@ -267,7 +267,10 @@ def check_passthrough_track_order(client, media, work):
     number, a track VDR sends no data for. The client selects VDR's track
     before mpv sets up decoders and output: no track switch, and the audio
     output opened once (a switch afterwards can reopen it, which stalls
-    passthrough on PipeWire, lessons.md)."""
+    passthrough on PipeWire, lessons.md). The second change is Stop -> a
+    channel 0.3 s later, before the first stream has data beyond PAT/PMT:
+    mpv must not fail that stream as an unknown format (it then goes idle
+    and closes the output) and must play the next one."""
     mock, port, mock_log = start_mock(media, work, "passthrough-order", ["--dolby"],
                                       channels=("hd.ts", "hd2.ts"))
     try:
@@ -276,8 +279,9 @@ def check_passthrough_track_order(client, media, work):
         with open(CLIENT_LOG, "w") as log:
             rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
                                   "--passthrough=eac3", "-vv", "--no-reconnect",
-                                  "--keys=vdr", "--exit-after", "11", "--script-keys",
-                                  "sleep:3000,CHANNEL_UP,sleep:3000,CHANNEL_UP,sleep:3000"]
+                                  "--keys=vdr", "--exit-after", "15", "--script-keys",
+                                  "sleep:3000,CHANNEL_UP,sleep:3000,STOP,sleep:300,"
+                                  "CHANNEL_UP,sleep:5000"]
                                  + os.environ.get("VDRFE_ARGS", "").split(),
                                  stdout=log, stderr=subprocess.STDOUT, timeout=60)
     finally:
@@ -289,14 +293,21 @@ def check_passthrough_track_order(client, media, work):
     restarts = [l for l in lines if "stream restart" in l]
     opened = [l for l in lines if "AO: [" in l]
     switched = [l for l in lines if "Track switched" in l]
-    if len(restarts) < 3:
-        fail("passthrough track order: %d streams, want 3 (two channel switches)" %
+    failed = [l for l in lines if "Failed to recognize" in l or "stream ended:" in l]
+    if len(restarts) < 4:
+        fail("passthrough track order: %d streams, want 4 (channel, Stop, channel)" %
              len(restarts))
+    if failed:
+        fail("passthrough track order: a replaced stream failed: %s" % failed[0])
     if not opened or "spdif-eac3" not in opened[0]:
         fail("passthrough track order: no E-AC3 passthrough output: %s" % opened[:1])
     if switched or len(opened) != 1:
         fail("passthrough track order: %d audio track switches after a stream start, "
              "audio output opened %d times" % (len(switched), len(opened)))
+    pos = [float(m.group(1)) for m in re.finditer(r"status: pos (-?[\d.]+)",
+                                                  "\n".join(lines[-40:]))]
+    if len(pos) < 3 or pos[-1] - pos[-3] < 1.0:
+        fail("passthrough track order: playback stands at the end: %s" % pos[-3:])
     print("passthrough track order: ok")
 
 

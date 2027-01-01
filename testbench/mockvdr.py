@@ -310,6 +310,8 @@ class MockVdr:
         self.still = False        # pmStill: one picture shown (paused + skip)
         self.still_idx = 0
         self.burst = 0.0          # seconds to send at once (read-ahead)
+        self.hold_until = 0.0     # no stream data before this time (Stop)
+        self.header_due = False   # PAT/PMT held back with the data
         # after Empty() VDR's first frame reaches the client only together
         # with the next one (seen with Play at the last cut mark, VDR 2.8.4):
         # the first chunk after Play from a still waits for the second
@@ -586,13 +588,17 @@ class MockVdr:
                         self.trick_idx = nxt
                     data = b""
                     wait = 0.25
-                elif self.paused or self.still:
+                elif self.paused or self.still or time.monotonic() < self.hold_until:
                     data = b""
                     wait = 0.02
                 else:
                     if self.burst:
                         t_next = time.monotonic() - self.burst
                         self.burst = 0.0
+                    if self.header_due:
+                        self.header_due = False
+                        self.send_data(self.pos, ch.header)
+                        self.pos += len(ch.header)
                     offset = self.offset
                     if (self.mark and self.cur == 0 and not self.mark_armed and
                             offset >= self.mark[1] - PLAYER_BUF):
@@ -654,6 +660,18 @@ class MockVdr:
                     self.audio_idx = i
                     break
 
+    def stop_replay(self):
+        """Stop: VDR ends the replay and starts live TV (a flush and the
+        channel's PAT/PMT); its first stream data takes about a second
+        (TV client: the next DISCARD 0.3 s later, data 0.9 s after it)."""
+        with self.lock:
+            ch = self.channels[self.cur]
+            self.hold_until = time.monotonic() + 1.2
+            self.clear()
+            self.send_data(self.pos, ch.header)
+            self.pos += len(ch.header)
+        self.event("stop")
+
     def switch_channel(self, delta):
         with self.lock:
             self.cur = (self.cur + delta) % len(self.channels)
@@ -661,8 +679,11 @@ class MockVdr:
             ch = self.channels[self.cur]
             self.pick_dolby()
             self.clear()
-            self.send_data(self.pos, ch.header)
-            self.pos += len(ch.header)
+            if time.monotonic() < self.hold_until:
+                self.header_due = True  # with the first data, after the hold
+            else:
+                self.send_data(self.pos, ch.header)
+                self.pos += len(ch.header)
         self.event("channel", number=ch.number, name=ch.name)
         self.info_until = time.time() + 3
         self.refresh_osd()
@@ -680,6 +701,7 @@ class MockVdr:
         "XKeySym XF86AudioForward": "FastFwd", "FastFwd": "FastFwd",
         "XKeySym XF86AudioRewind": "FastRew", "FastRew": "FastRew",
         "XKeySym XF86AudioPlay": "Play", "Play": "Play",
+        "XKeySym XF86AudioStop": "Stop", "Stop": "Stop",
         "XKeySym 1": "1", "1": "1", "XKeySym 3": "3", "3": "3",
         "XKeySym F2": "Green", "Green": "Green", "XKeySym F3": "Yellow", "Yellow": "Yellow",
         "XKeySym 9": "9", "9": "9",
@@ -709,6 +731,8 @@ class MockVdr:
             self.menu_open = item != 4 and self.menu_open
             [lambda: self.switch_channel(1), lambda: self.switch_channel(-1),
              self.toggle_pause, self.next_audio, lambda: None][item]()
+        elif k == "Stop":
+            self.in_main(self.stop_replay)
         elif k == "Channel+":
             self.switch_channel(1)
         elif k == "Channel-":

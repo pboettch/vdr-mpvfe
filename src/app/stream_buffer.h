@@ -2,8 +2,8 @@
 //
 // Bounded byte queue between the network thread (writer) and mpv's demuxer
 // thread (reader). Each restart() starts a new "generation": readers of an
-// older generation see end-of-file, writes for an older generation are
-// dropped. Writers block while the buffer is full (TCP flow control towards
+// older generation see end-of-file once mpv has opened it (before, they wait
+// for mpv to cancel them), writes for an older generation are dropped. Writers block while the buffer is full (TCP flow control towards
 // the server).
 #pragma once
 
@@ -28,8 +28,14 @@ public:
 
   // Blocking read for generation `gen`. Returns bytes read, 0 on
   // end-of-file (generation changed, EOF marked, or closed) and -1 if
-  // the read was cancelled via cancel().
+  // the read was cancelled via cancel(). A generation replaced before it
+  // was opened() gets no end-of-file: mpv would fail it as an unknown
+  // format, go idle and close its audio output until the next loadfile,
+  // which cancels the read instead.
   int64_t read(uint64_t gen, uint8_t *dst, size_t len);
+
+  // mpv has opened `gen` (its demuxer recognized the stream).
+  void opened(uint64_t gen);
 
   // Mark end-of-file for `gen` once its queued data has been read.
   void set_eof(uint64_t gen);
@@ -55,6 +61,7 @@ private:
   uint64_t gen_      = 0;
   uint64_t eof_gen_  = UINT64_MAX;
   uint64_t cancel_gen_ = UINT64_MAX;
+  uint64_t opened_gen_ = 0;
   bool     closed_   = false;
 };
 
