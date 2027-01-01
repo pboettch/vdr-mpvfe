@@ -117,6 +117,31 @@ int64_t StreamClock::ahead_ticks(int64_t now_us) const
   return std::max<int64_t>(0, pts_diff(last, from));
 }
 
+bool PaceWatch::held(bool allows, int64_t now_us)
+{
+  if (allows) {
+    since_us_ = -1;
+    return false;
+  }
+  if (since_us_ < 0 || now_us - last_us_ > kGapUs)
+    since_us_ = now_us;
+  last_us_ = now_us;
+  if (now_us - since_us_ < kStuckUs)
+    return false;
+  since_us_ = -1;
+  return true;
+}
+
+bool ReportMotion::report(uint64_t gen, int64_t pts)
+{
+  pts &= kPtsMask;
+  bool moved = have_ && gen == gen_ && pts != pts_;
+  have_ = true;
+  gen_ = gen;
+  pts_ = pts;
+  return moved;
+}
+
 int StreamClock::ahead_pictures() const
 {
   if (!have_report_)

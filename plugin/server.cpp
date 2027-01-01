@@ -284,7 +284,8 @@ std::string cServer::Stat()
       s += "\nclient " + std::to_string(c->id) + " " + c->ip +
            (c->ready() ? " ready" : " connecting") +
            ", queued " + std::to_string(c->data_queued) + " bytes" +
-           (c->ext_clock ? ", CLOCK" : "") + (c->ext_pace ? ", PACE" : "");
+           (c->ext_clock ? ", CLOCK" : "") + (c->ext_pace ? ", PACE" : "") +
+           (c->clock_stuck ? ", stuck" : "");
   return s;
 }
 
@@ -405,7 +406,7 @@ void cServer::UpdatePrimaryLocked()
   int primary = -1;
   for (int pass = 0; pass < 2 && primary < 0; pass++)
     for (auto &c : clients_)
-      if (c && c->ready() && c->ext_clock &&
+      if (c && c->ready() && c->ext_clock && !c->clock_stuck &&
           (pass == 1 || std::find(cfg_.clock_hosts.begin(), cfg_.clock_hosts.end(), c->addr) !=
                             cfg_.clock_hosts.end())) {
         primary = c->id;
@@ -414,6 +415,7 @@ void cServer::UpdatePrimaryLocked()
   if (primary != clock_client_) {
     clock_client_ = primary;
     clock_.new_client(NowUs());
+    pace_watch_.reset();
     isyslog("mpvfe: clock from client %d", primary);
   }
   int master = primary;
@@ -477,9 +479,19 @@ bool cServer::PaceAllows()
   std::lock_guard<std::mutex> lk(mtx_);
   if (clock_client_ < 0 || !clients_[clock_client_] || !clients_[clock_client_]->ext_pace)
     return true;  // also with --pace=0: PACE is not offered then
-  if (clock_.iframes())
-    return clock_.ahead_pictures() < cfg_.pace_pictures;
-  return clock_.ahead_ticks(NowUs()) < int64_t(cfg_.pace_ms) * 90;
+  int64_t now = NowUs();
+  bool allows = clock_.iframes() ? clock_.ahead_pictures() < cfg_.pace_pictures
+                                 : clock_.ahead_ticks(now) < int64_t(cfg_.pace_ms) * 90;
+  if (!pace_watch_.held(allows, now))
+    return allows;
+  // The clock client reads its data but its picture stands (no report at
+  // all before its first picture): it would hold every client for good.
+  Client &c = *clients_[clock_client_];
+  c.clock_stuck = true;
+  esyslog("mpvfe: client %d (%s) showed no progress for %d s, clock from another client",
+          c.id, c.ip.c_str(), int(PaceWatch::kStuckUs / 1000000));
+  UpdatePrimaryLocked();
+  return true;
 }
 
 // ---------------------------------------------------------------- thread
@@ -854,6 +866,11 @@ void cServer::HandleLine(Client &c, const std::string &line)
     if (sscanf(line.c_str() + 6, "%llu %lld %d %lld", &gen, &pts, &speed, &age) == 4) {
       std::lock_guard<std::mutex> lk(mtx_);
       NotePositionLocked(c, pts);
+      if (c.motion.report(gen, pts) && c.clock_stuck) {
+        c.clock_stuck = false;
+        isyslog("mpvfe: client %d (%s) plays again", c.id, c.ip.c_str());
+        UpdatePrimaryLocked();
+      }
       if (c.id == clock_client_)
         clock_.report(gen, pts, speed, age, NowUs());
     }
