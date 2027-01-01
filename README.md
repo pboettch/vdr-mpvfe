@@ -338,7 +338,8 @@ cmake -S . -B build-asan -G Ninja -DVDRFE_SANITIZE=ON && cmake --build build-asa
   `testbench/vdr/run.sh 2.6` (Debian's VDR 2.6.9) or `2.8` (VDR 2.8 from
   apt.vdr-portal.de), optionally with check names; `VDRFE_PLUGIN=mpvfe`
   runs the same checks against this repository's plugin. CI runs both
-  plugins on both versions. It builds a container with VDR, generates test
+  plugins on both versions; the xineliboutput jobs report but do not fail
+  the run (their timing checks are flaky on CI runners). It builds a container with VDR, generates test
   recordings, starts VDR headless and runs `testbench/run_vdr_tests.py`:
   replay from SVDRP `PLAY`, the picture in real time, VDR's progress
   display against the picture, where Play resumes after pause and trick
