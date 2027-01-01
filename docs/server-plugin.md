@@ -182,7 +182,16 @@ Measured with the real-VDR test bench (generated 2 min recordings, VDR
 | radio replay (20 min MP2) | plays, 8 MB client buffer full | plays, 16 MB handed out, nothing dropped |
 
 With several clients the slowest one paces (as TCP backpressure does
-today).
+today). A client that takes none of its waiting data for 10 s is closed
+(`kStallUs`): waiting data is what the plugin queued for it and what the
+kernel has not sent yet (`SIOCOUTQ`: with PACE the 3 s VDR hands out fit
+into the socket buffer, the plugin queue stays empty). A frozen client
+(suspended machine, hung process) stopped replay for every client before,
+through the queue or, as the clock client, through PACE (bench checks
+`frozen_other_hd`, `frozen_clock_hd`). A client whose position moves is
+not stalled, even when nothing moves on the wire (a radio replay with full
+buffers): CLOCK clients report it, others are sent `GETSTC` once data has
+stood for 5 s. A paused replay never counts (`radio_pause`).
 
 ### Order of control and data
 

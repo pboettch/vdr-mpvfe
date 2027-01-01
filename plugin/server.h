@@ -132,7 +132,16 @@ private:
     size_t data_off = 0;        // bytes of data_out.front() already sent
     size_t data_queued = 0;
     int overflows = 0;
+    // Last time the client had no data waiting (queued here or unsent in
+    // the kernel) or took some of it (see kStallUs).
+    int64_t progress_us = 0;
+    int outq = 0;               // unsent bytes in the kernel at the last look
+    // Last position it reported (CLOCK or STC): a client whose position
+    // moves is alive even when nothing moves on the wire (kStallUs).
+    int64_t shown_pts = -1;
+    int64_t stc_asked_us = 0;   // last GETSTC sent to ask that
     bool dead = false;          // closed by the server thread
+    const char *dead_why = "";
     bool ready() const { return ctrl >= 0 && data >= 0 && config_ok && !dead; }
   };
   // A connection that has not said what it is yet.
@@ -186,6 +195,10 @@ private:
   void SendConfigLocked(Client &c);
   bool FlushOut(int fd, std::string &out);
   bool FlushData(Client &c);
+  // Has data waited for this client for kStallUs without it taking any,
+  // or its position moving?
+  bool Stalled(Client &c, int64_t now_us);
+  void NotePositionLocked(Client &c, int64_t pts);
   bool HostAllowed(int fd);
 };
 
