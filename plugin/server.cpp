@@ -44,6 +44,14 @@ constexpr int kMaxOverflows = 100;
 // every client's queue, so one such client stopped replay for all of them.
 // vdr-mpvfe reconnects by itself.
 constexpr int64_t kStallUs = 10 * 1000000;
+// Connections that say nothing: one without its first line is closed after
+// this long, and more than kMaxPending wait at most (the oldest goes). Each
+// takes a descriptor, and VDR needs those for its recordings.
+constexpr int64_t kPendingUs = 10 * 1000000;
+constexpr size_t kMaxPending = 16;
+// A client that never opens its data connection takes one of the client
+// slots; clients open it right after the greeting.
+constexpr int64_t kNoDataUs = 30 * 1000000;
 // The protocol version clients check for (vdr-sxfe warns on a mismatch).
 constexpr const char *kProtocolName = "xineliboutput-2.3.0";
 constexpr uint8_t kStreamVdr = 0x00, kStreamControl = 0xff;
@@ -511,8 +519,10 @@ void cServer::Action()
     };
     {
       std::lock_guard<std::mutex> lk(mtx_);
+      int64_t now = NowUs();
+      ExpirePendingLocked(now);
       add(wake_[0], POLLIN, kWake, 0);
-      if (listen_fd_ >= 0)
+      if (listen_fd_ >= 0 && now >= accept_after_us_)
         add(listen_fd_, POLLIN, kListen, 0);
       if (discovery_fd_ >= 0)
         add(discovery_fd_, POLLIN, kDiscovery, 0);
@@ -521,9 +531,13 @@ void cServer::Action()
       for (auto &c : clients_) {
         if (!c)
           continue;
-        if (!c->dead && c->data >= 0 && Stalled(*c, NowUs())) {
+        if (!c->dead && c->data >= 0 && Stalled(*c, now)) {
           c->dead = true;
           c->dead_why = "took none of its data for 10 s, closed";
+        }
+        if (!c->dead && c->data < 0 && now - c->since_us > kNoDataUs) {
+          c->dead = true;
+          c->dead_why = "no data connection for 30 s, closed";
         }
         if (c->dead) {
           CloseClientLocked(c->id, c->dead_why);
@@ -699,8 +713,14 @@ void cServer::Accept()
     sockaddr_in sa{};
     socklen_t len = sizeof(sa);
     int fd = accept(listen_fd_, (sockaddr *)&sa, &len);
-    if (fd < 0)
+    if (fd < 0) {
+      if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM) {
+        // The connection keeps waiting, so poll() would return at once.
+        esyslog("mpvfe: accept: %m");
+        accept_after_us_ = NowUs() + 1000000;
+      }
       return;
+    }
     char ip[INET_ADDRSTRLEN] = "?";
     inet_ntop(AF_INET, &sa.sin_addr, ip, sizeof(ip));
     if (!HostAllowed(fd)) {
@@ -720,7 +740,21 @@ void cServer::Accept()
     p.fd   = fd;
     p.addr = sa.sin_addr.s_addr;
     p.ip   = ip;
+    p.since_us = NowUs();
     pending_.push_back(std::move(p));
+    if (pending_.size() > kMaxPending)
+      ExpirePendingLocked(p.since_us);
+  }
+}
+
+// Closes connections without a first line: too old, or too many.
+void cServer::ExpirePendingLocked(int64_t now_us)
+{
+  while (!pending_.empty() && (pending_.size() > kMaxPending ||
+                               now_us - pending_.front().since_us > kPendingUs)) {
+    dsyslog("mpvfe: connection from %s said nothing, closed", pending_.front().ip.c_str());
+    close(pending_.front().fd);
+    pending_.erase(pending_.begin());
   }
 }
 
@@ -774,6 +808,7 @@ bool cServer::HandleFirstLine(Pending &p, const std::string &line)
     c->addr = p.addr;
     c->ip = p.ip;
     c->control_mode = true;
+    c->since_us = NowUs();
     c->inbuf = p.inbuf;
     int one = 1;
     setsockopt(p.fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));

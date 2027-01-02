@@ -142,6 +142,7 @@ private:
     int64_t stc_asked_us = 0;   // last GETSTC sent to ask that
     bool dead = false;          // closed by the server thread
     const char *dead_why = "";
+    int64_t since_us = 0;       // when it connected
     // Its picture stood while it held PACE (PaceWatch): not the clock until
     // its picture moves again.
     bool clock_stuck = false;
@@ -155,6 +156,7 @@ private:
     std::string ip;
     std::string inbuf;
     std::string out;
+    int64_t since_us = 0;       // when it was accepted
   };
 
   ServerConfig cfg_;
@@ -165,7 +167,8 @@ private:
   std::mutex mtx_;
   std::condition_variable cv_;
   std::vector<std::unique_ptr<Client>> clients_;  // index = client id
-  std::vector<Pending> pending_;
+  std::vector<Pending> pending_;                  // oldest first
+  int64_t accept_after_us_ = 0;  // no descriptors left: not before this
   std::vector<uint8_t> header_;
   std::map<std::string, std::string> state_;
   std::vector<std::string> state_order_;
@@ -191,6 +194,7 @@ private:
   void UpdatePrimaryLocked();
 
   void Accept();
+  void ExpirePendingLocked(int64_t now_us);
   void HandleDiscovery();
   void ReadPending(size_t i);
   void ReadClient(Client &c);

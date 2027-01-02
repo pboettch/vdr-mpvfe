@@ -46,6 +46,9 @@ mpvfe server plugin (experimental, replaces xineliboutput's server side):
 * a data connection reset while it is set up no longer leaves its closed
   descriptor in use (the plugin's thread ran on a full core and could
   close a file VDR had opened)
+* connections that say nothing are closed after 10 s (16 at most), a
+  client without a data connection after 30 s: they could use up VDR's
+  open files
 * a client connecting while a menu is open gets all of it
 * smooth fast forward/rewind with interlaced HD coded as fields (PAFF)
 * a client joining a paused replay plays on after Play

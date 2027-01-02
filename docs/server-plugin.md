@@ -200,6 +200,12 @@ not stalled, even when nothing moves on the wire (a radio replay with full
 buffers): CLOCK clients report it, others are sent `GETSTC` once data has
 stood for 5 s. A paused replay never counts (`radio_pause`).
 
+A connection without a first line is closed after 10 s, and at most 16 of
+them wait at a time (`kPendingUs`, `kMaxPending`); a client that opens no
+data connection is closed after 30 s (`kNoDataUs`). Every one takes a
+descriptor of the VDR process, which needs them for recordings (bench
+check `idle_connections`).
+
 A clock client that takes its data but whose picture does not move (it
 never showed the first picture, so it sends no report) held PACE for good; when PACE has held VDR back for 5 s without a
 break, the plugin takes the clock from the next CLOCK client, or paces by

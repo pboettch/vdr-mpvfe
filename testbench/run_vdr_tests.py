@@ -67,6 +67,7 @@ KNOWN_BY_PLUGIN = {"xineliboutput": {
     "stuck_clock_hd": "not checked: the check is for the mpvfe plugin's handling of a clock "
                       "client that shows no picture",
     "data_reset": "not checked: a fault of the mpvfe plugin",
+    "idle_connections": "not checked: as data_reset",
     "still_skip_sd": "as progress_sd: VDR skips from the frame it takes as shown, far ahead",
     "still_skip_hd": "as progress_hd: VDR skips from the frame it takes as shown, ahead",
     "jump_hd": "as progress_hd: VDR jumps from the frame it takes as shown, ahead",
@@ -857,6 +858,66 @@ def check_data_reset(client, work):
     ok(check, "the reset connection is gone, VDR uses %.0f %% of a core" % (100 * share))
 
 
+def check_idle_connections(client, work):
+    """Connections that say nothing, and a client without a data connection,
+    are closed. The mpvfe plugin kept all of them for good: at VDR's limit
+    of open files no recording could start, and the plugin's thread took a
+    whole core because it could not accept the next one."""
+    check = "idle_connections"
+    if PLUGIN != "mpvfe":
+        return fail(check, "not checked with this plugin")
+    pid = vdr_pid(work)
+    fds = lambda: len(os.listdir("/proc/%d/fd" % pid))
+    svdrp.command(["PLUG mpvfe STAT"])
+    before = fds()
+    ctrl, cid = open_control()
+    idle = []
+    for _ in range(60):
+        idle.append(socket.create_connection(("127.0.0.1", 37890), 5))
+        time.sleep(0.01)
+    time.sleep(0.5)
+    most = fds() - before
+    # a real client gets in meanwhile
+    p, log, _ = run_client(client, work, check, "sleep:1000", 5)
+    p.wait()
+    text = open(log, errors="replace").read()
+    served = "<- CONFIG END" in text and "connection lost" not in text
+    time.sleep(7)
+    later = fds() - before
+    # No descriptors left for the next connection: VDR's limit, as root in
+    # the container lowered to what is open now.
+    lim = subprocess.run(["setpriv", "--reuid=vdr", "--regid=vdr", "--clear-groups", "prlimit",
+                          "--pid", str(pid), "--nofile=%d:" % (fds_max(pid) + 1)],
+                         capture_output=True, text=True)
+    extra = [socket.create_connection(("127.0.0.1", 37890), 5) for _ in range(3)]
+    share = cpu_share(pid)
+    time.sleep(20)
+    ctrl.settimeout(2)
+    try:  # CONTROL without DATA: closed after 30 s
+        closed = not ctrl.recv(4096)
+    except socket.timeout:
+        closed = False
+    for s in idle + extra + [ctrl]:
+        s.close()
+    if lim.returncode:
+        return fail(check, "cannot set VDR's file limit: %s" % lim.stderr.strip())
+    if not served:
+        return fail(check, "a client could not connect next to the idle connections")
+    if most > 20 or later > 2:
+        return fail(check, "60 idle connections: %d kept at once, %d after 12 s" % (most, later))
+    if share > 0.3:
+        return fail(check, "without free descriptors VDR uses %.0f %% of a core" % (100 * share))
+    if not closed:
+        return fail(check, "a client without a data connection is kept")
+    ok(check, "60 idle connections: %d kept at once, %d after 12 s; without free descriptors "
+       "VDR uses %.0f %% of a core" % (most, later, 100 * share))
+
+
+def fds_max(pid):
+    """Highest descriptor number a process has open."""
+    return max(int(f) for f in os.listdir("/proc/%d/fd" % pid))
+
+
 def check_fastfwd_fields(client, work, rec, check):
     """Fast forward through pictures in two PES each (interlaced HD coded
     as fields): a steady flow of whole pictures, none the decoder rejects,
@@ -1206,6 +1267,7 @@ CHECKS = {
     "frozen_clock_hd": lambda c, w: check_frozen_client(c, w, "HD", "frozen_clock_hd", True),
     "frozen_other_hd": lambda c, w: check_frozen_client(c, w, "HD", "frozen_other_hd", False),
     "data_reset": check_data_reset,
+    "idle_connections": check_idle_connections,
     "stuck_clock_hd": lambda c, w: check_stuck_clock(c, w, "HD", "stuck_clock_hd"),
     "soak": check_soak,
 }
