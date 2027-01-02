@@ -2,9 +2,11 @@
 //
 // VDR's OSD for the remote clients: true-color OSDs go out as ARGB RLE,
 // palette OSDs as HDMV RLE (docs/protocol.md, "OSD commands"), the same
-// commands xineliboutput sends. Unlike xineliboutput, a true-color OSD
-// keeps its picture, so a client that connects while a menu is open gets
-// all of it, not only the next update.
+// commands xineliboutput sends. Unlike xineliboutput, an OSD keeps the
+// picture it sent: a client that connects while a menu is open gets all of
+// it, not only the next update. Refresh() sends only that copy. It runs in
+// the server's thread, and VDR's pixmaps and bitmaps belong to the thread
+// that draws: they can hold half a picture, and have no lock of their own.
 #pragma once
 
 #include <vdr/osd.h>
@@ -58,14 +60,20 @@ private:
   // True color: what the clients show, for Refresh().
   std::vector<uint32_t> canvas_;
   int dirty_x1_ = 1 << 30, dirty_y1_ = 1 << 30, dirty_x2_ = -1, dirty_y2_ = -1;
+  // Palette: the same, one picture per area (empty: nothing sent yet).
+  struct PaletteImage {
+    int x = 0, y = 0, w = 0, h = 0;
+    std::vector<uint8_t> idx;
+    std::vector<tColor> palette;
+  };
+  std::vector<PaletteImage> images_;
 
   bool AllocWindows(int n);
   void FreeWindows();
   void SendSize();
   void CloseWindows();
   void SendArgb(int x, int y, int w, int h, const uint32_t *px, int stride);
-  void SendLut8(int wnd, int x, int y, int w, int h, const uint8_t *idx, int colors,
-                const tColor *palette);
+  void SendImage(int wnd, const PaletteImage &image);
   // The same command to every client, or per client kind (Server::Osd).
   void Send(const std::vector<uint8_t> &cmd);
   void Send(const std::vector<uint8_t> &argb, const std::vector<uint8_t> &raw,

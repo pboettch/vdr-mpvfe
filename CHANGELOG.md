@@ -27,6 +27,8 @@ Client (`vdr-mpvfe`), for a stock xineliboutput server (VDR 2.6, 2.8):
   could stand)
 * OSD sizes from the server are limited (4096x4096 pixels): a broken server
   could make the client run out of memory
+* a client connecting while a palette OSD is drawn no longer gets a half
+  drawn picture (plugin)
 * a client that froze while replay is paused no longer delays VDR by a second
   or two at every picture (plugin)
 * a server that vanishes (power cut, cable pulled) is noticed after about

@@ -65,6 +65,7 @@ KNOWN_BY_PLUGIN = {"xineliboutput": {
                        "client",
     "frozen_other_hd": "as frozen_clock_hd",
     "frozen_paused_hd": "as frozen_clock_hd",
+    "osd_palette_join": "as frozen_clock_hd",
     "stuck_clock_hd": "not checked: the check is for the mpvfe plugin's handling of a clock "
                       "client that shows no picture",
     "data_reset": "not checked: a fault of the mpvfe plugin",
@@ -1350,6 +1351,115 @@ def check_osd_reconnect(client, work):
        % (100 * diff))
 
 
+class OsdRecorder:
+    """A client of the bench's own without ARGB, which gets VDR's OSD as
+    palette pictures. Records them in order: (re-sent?, window, the command
+    without its flags). Every CONFIG line makes the plugin re-send all open
+    OSDs, as for a client that connects."""
+
+    SET = (2, 10, 11)  # Set_RLE, Set_HDMV, Set_LUT8
+
+    def __init__(self):
+        self.ctrl, cid = open_control()
+        self.ctrl.sendall(b"CONFIG\r\n")
+        self.data = socket.create_connection(("127.0.0.1", 37890), 5)
+        self.data.sendall(b"DATA %d 0x7f000001:1 127.0.0.1\r\n" % cid)
+        self.pictures = []
+        self.other = set()  # commands with a picture in another format
+        self.error = None
+        for f in (self._read_osd, self._drain):
+            threading.Thread(target=f, daemon=True).start()
+
+    def _drain(self):
+        try:
+            while self.data.recv(65536):
+                pass
+        except OSError:
+            pass
+
+    def _read_osd(self):
+        f = self.ctrl.makefile("rb")
+        try:
+            for line in iter(f.readline, b""):
+                if line != b"OSDCMD\r\n":
+                    continue
+                h = f.read(62)
+                datalen, = struct.unpack(">I", h[24:28])
+                colors, = struct.unpack(">I", h[40:44])
+                body = f.read(4 * colors if any(h[44:52]) else 0)
+                body += f.read(datalen if any(h[32:40]) else 0)
+                if h[1] in self.SET:
+                    self.pictures.append((bool(h[60] & 2), h[2], h[:60] + h[61:] + body))
+                elif h[1] in (12, 13):
+                    self.other.add(h[1])
+        except (OSError, struct.error, IndexError) as e:
+            self.error = e
+
+    def refresh(self):
+        self.ctrl.sendall(b"CONFIG\r\n")
+
+    def close(self):
+        for s in (self.ctrl, self.data):
+            s.shutdown(socket.SHUT_RDWR)
+            s.close()
+
+
+def check_osd_palette_join(client, work):
+    """The palette version of osd_reconnect, with clients connecting all the
+    time while VDR moves the cursor in its menu: what they are sent is a
+    picture VDR has shown, whole, and at the end the one on the screen. The
+    mpvfe plugin read VDR's bitmaps in its own thread while VDR drew."""
+    check = "osd_palette_join"
+    if PLUGIN != "mpvfe":
+        return fail(check, "not checked with this plugin")
+    rec = OsdRecorder()
+    time.sleep(1)
+    svdrp.command(["HITK Menu"])
+    time.sleep(2)
+    stop = threading.Event()
+
+    def join():
+        while not stop.is_set():
+            rec.refresh()
+            time.sleep(0.002)
+
+    joiner = threading.Thread(target=join)
+    joiner.start()
+    for i in range(60):
+        svdrp.command(["HITK " + ("Down" if i % 6 < 3 else "Up")])
+        time.sleep(0.1)
+    stop.set()
+    joiner.join()
+    time.sleep(1)  # all of it has arrived
+    rec.refresh()
+    time.sleep(1)
+    pictures = list(rec.pictures)
+    svdrp.command(["HITK Back"])
+    rec.close()
+    if rec.error or rec.other or not pictures:
+        return fail(check, "no palette OSD: %d pictures, other commands %s, %s"
+                    % (len(pictures), sorted(rec.other), rec.error))
+    shown, last, drawn, sent_again, never = set(), {}, 0, 0, 0
+    for again, wnd, picture in pictures:
+        if again:
+            sent_again += 1
+            never += picture not in shown
+        else:
+            drawn += 1
+            shown.add(picture)
+            last[wnd] = picture
+    if sent_again < 100 or drawn < 20:
+        return fail(check, "only %d pictures shown, %d sent again" % (drawn, sent_again))
+    if never:
+        return fail(check, "%d of %d pictures for clients that connect were never shown "
+                    "(half drawn)" % (never, sent_again))
+    again, wnd, picture = pictures[-1]
+    if not again or picture != last.get(wnd):
+        return fail(check, "a client that connects last does not get the picture shown")
+    ok(check, "%d pictures for clients that connect, each one among the %d VDR showed"
+       % (sent_again, drawn))
+
+
 CHECKS = {
     "progress_sd": lambda c, w: check_replay_progress(c, w, "SD", "progress_sd", 120.0),
     "progress_hd": lambda c, w: check_replay_progress(c, w, "HD", "progress_hd", 120.0),
@@ -1368,6 +1478,7 @@ CHECKS = {
     "mixed_fastfwd_hd": lambda c, w: check_resume(c, w, "HD", "mixed_fastfwd_hd", "FORWARD",
                                                   "0:00:20", fbfe=True),
     "osd_reconnect": check_osd_reconnect,
+    "osd_palette_join": check_osd_palette_join,
     "last_mark_hd": lambda c, w: check_last_mark(c, w, "HD", "last_mark_hd"),
     "last_mark_sd": lambda c, w: check_last_mark(c, w, "SD", "last_mark_sd"),
     "still_skip_sd": lambda c, w: check_still_skip(c, w, "SD", "still_skip_sd"),

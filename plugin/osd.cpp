@@ -98,10 +98,12 @@ void cMpvfeOsd::SetActive(bool On)
   if (On == Active())
     return;
   cOsd::SetActive(On);
-  if (On)
+  if (On) {
     Refresh();
-  else
+    Flush();  // what was drawn meanwhile
+  } else {
     CloseWindows();
+  }
 }
 
 bool cMpvfeOsd::AllocWindows(int n)
@@ -149,6 +151,7 @@ eOsdError cMpvfeOsd::SetAreas(const tArea *Areas, int NumAreas)
   cMutexLock lock(&osd_mutex);
   CloseWindows();
   FreeWindows();
+  images_.clear();
   eOsdError r = cOsd::SetAreas(Areas, NumAreas);
   if (r != oeOk)
     return r;
@@ -158,6 +161,7 @@ eOsdError cMpvfeOsd::SetAreas(const tArea *Areas, int NumAreas)
   if (device_)
     device_->GetOsdSize(ref_w_, ref_h_, aspect);
   canvas_.clear();
+  images_.resize(windows_.size());
   dirty_x1_ = dirty_y1_ = 1 << 30;
   dirty_x2_ = dirty_y2_ = -1;
   SendSize();
@@ -259,10 +263,10 @@ void cMpvfeOsd::SendArgb(int x, int y, int w, int h, const uint32_t *px, int str
        Serialize(hw, nullptr, 0, (const uint8_t *)rect.data(), rect.size() * 4), palette);
 }
 
-void cMpvfeOsd::SendLut8(int wnd, int x, int y, int w, int h, const uint8_t *idx, int colors,
-                         const tColor *palette)
+void cMpvfeOsd::SendImage(int wnd, const PaletteImage &image)
 {
-  Send(Lut8Command(wnd, x, y, w, h, idx, colors, (const uint32_t *)palette));
+  Send(Lut8Command(wnd, image.x, image.y, image.w, image.h, image.idx.data(),
+                   int(image.palette.size()), (const uint32_t *)image.palette.data()));
 }
 
 std::vector<uint8_t> cMpvfeOsd::Lut8Command(int wnd, int x, int y, int w, int h,
@@ -334,12 +338,21 @@ void cMpvfeOsd::Flush()
   cBitmap *bitmap;
   for (int i = 0; (bitmap = GetBitmap(i)) != nullptr; i++) {
     int x1 = 0, y1 = 0, x2 = bitmap->Width() - 1, y2 = bitmap->Height() - 1;
-    if ((refresh_ || bitmap->Dirty(x1, y1, x2, y2)) && i < int(windows_.size())) {
+    if (bitmap->Dirty(x1, y1, x2, y2) && i < int(windows_.size())) {
       int colors = 0;
       const tColor *pal = bitmap->Colors(colors);
-      if (pal)
-        SendLut8(windows_[i], Left() + bitmap->X0(), Top() + bitmap->Y0(), bitmap->Width(),
-                 bitmap->Height(), (const uint8_t *)bitmap->Data(0, 0), colors, pal);
+      if (pal) {
+        // Keep the picture for clients that connect later.
+        PaletteImage &image = images_[i];
+        image.x = Left() + bitmap->X0();
+        image.y = Top() + bitmap->Y0();
+        image.w = bitmap->Width();
+        image.h = bitmap->Height();
+        const uint8_t *idx = (const uint8_t *)bitmap->Data(0, 0);
+        image.idx.assign(idx, idx + size_t(image.w) * image.h);
+        image.palette.assign(pal, pal + colors);
+        SendImage(windows_[i], image);
+      }
     }
     bitmap->Clean();
   }
@@ -347,7 +360,8 @@ void cMpvfeOsd::Flush()
 
 void cMpvfeOsd::Refresh()
 {
-  // Called with osd_mutex held.
+  // Called with osd_mutex held, mostly in the server's thread: no access to
+  // VDR's pixmaps or bitmaps here (osd.h).
   if (!device_ || windows_.empty())
     return;
   refresh_ = true;
@@ -358,7 +372,9 @@ void cMpvfeOsd::Refresh()
       SendArgb(dirty_x1_, dirty_y1_, dirty_x2_ - dirty_x1_ + 1, dirty_y2_ - dirty_y1_ + 1,
                &canvas_[size_t(dirty_y1_) * ref_w_ + dirty_x1_], ref_w_);
   } else {
-    Flush();
+    for (size_t i = 0; i < images_.size(); i++)
+      if (!images_[i].idx.empty())
+        SendImage(windows_[i], images_[i]);
   }
   refresh_ = false;
 }

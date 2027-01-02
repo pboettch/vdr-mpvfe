@@ -241,7 +241,7 @@ How the `cDevice` calls map (VDR 2.8.4 `device.h`):
 | `SetAudioTrackDevice`, `SetDigitalAudioDevice`, `SetVolumeDevice`, `SetAudioChannelDevice` | forwarded as today |
 | `GetOsdSize`, `GetVideoSize` | from the client's reported window/video size (as xineliboutput) |
 | `GrabImage` | not supported at first |
-| `cOsdProvider` | true-color OSD when every client announced ARGB (or none is connected), sent as ARGB RLE (or HDMV for palette skins) with dirty rectangles; `CanHandleAreas` gives the same answer for 32 bpp; clients without ARGB get a true color OSD reduced to 256 colors; a copy of each true-color OSD is kept and re-sent whole to a client that connects (xineliboutput re-sends only the dirty pixmaps) |
+| `cOsdProvider` | true-color OSD when every client announced ARGB (or none is connected), sent as ARGB RLE (or HDMV for palette skins) with dirty rectangles; `CanHandleAreas` gives the same answer for 32 bpp; clients without ARGB get a true color OSD reduced to 256 colors; a copy of each OSD is kept and re-sent whole to a client that connects (xineliboutput re-sends only the dirty pixmaps) |
 | keys | `KEY` lines into `cRemote`, both key name schemes |
 
 **Primary client.** With several clients one of them provides the clock:

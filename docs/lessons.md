@@ -203,6 +203,12 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   (bench check `osd_reconnect`: the client joining shows the same picture as the one that
   saw the menu open; xineliboutput: 26 % of the OSD differ). The mock does the same with
   `--ext` and sends no picture without it.
+- **VDR's bitmaps belong to the thread that draws** and have no lock. The mpvfe plugin first
+  re-sent palette OSDs from VDR's `cBitmap`s in its server thread: 7 % of the pictures sent
+  while VDR moved the cursor were half drawn, and `Clean()` there takes VDR's dirty marks
+  away. It now keeps a copy of palette OSDs too and re-sends that. Every `CONFIG` line makes
+  the plugin re-send the OSDs, so one raw client can provoke this hundreds of times a second
+  (bench `osd_palette_join`: each re-sent picture must be one VDR has shown).
 - **True-colour OSDs are partial updates.** VDR skins redraw only the changed lines (e.g. two
   menu lines when the cursor moves). ARGB commands paint into a per-window canvas of the OSD
   size, as xine's `osd_manager.c` does; Close (without REFRESH flag) drops the canvas, Size
