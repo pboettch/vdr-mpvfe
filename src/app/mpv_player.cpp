@@ -272,27 +272,20 @@ void MpvPlayer::run()
       break;
     }
     case MPV_EVENT_COMMAND_REPLY:
-      if (ev->reply_userdata && ev->reply_userdata == loaded_gen_ && ev->error >= 0) {
+      if (ev->reply_userdata && ev->error >= 0) {
         auto *r = static_cast<mpv_event_command *>(ev->data);
         if (r->result.format == MPV_FORMAT_NODE_MAP)
           for (int i = 0; i < r->result.u.list->num; i++)
             if (!std::strcmp(r->result.u.list->keys[i], "playlist_entry_id") &&
-                r->result.u.list->values[i].format == MPV_FORMAT_INT64) {
-              want_entry_ = r->result.u.list->values[i].u.int64;
-              if (started_entry_ == want_entry_)
-                current_file_ = true;
-            }
+                r->result.u.list->values[i].format == MPV_FORMAT_INT64)
+              stream_.loaded(ev->reply_userdata, r->result.u.list->values[i].u.int64);
       }
       break;
     case MPV_EVENT_START_FILE:
-      started_entry_ = static_cast<mpv_event_start_file *>(ev->data)->playlist_entry_id;
-      if (want_entry_ >= 0 && started_entry_ == want_entry_)
-        current_file_ = true;
+      stream_.started(static_cast<mpv_event_start_file *>(ev->data)->playlist_entry_id);
       break;
     case MPV_EVENT_PLAYBACK_RESTART:
-      if (current_file_)
-        shown_ = true;
-      else
+      if (!stream_.picture())
         log(3, "playback restart of the previous stream: ignored");
       break;
     case MPV_EVENT_FILE_LOADED:
@@ -324,8 +317,9 @@ void MpvPlayer::run()
       // the current stream's audio PID, or nothing to wait for
       bool known = apid_gen_ == loaded_gen_;
       bool late  = std::chrono::steady_clock::now() >= hook_deadline_;
-      if (known || late || !current_file_ || !wait_audio_) {
-        if (late && !known && current_file_ && wait_audio_)
+      bool playing = stream_.playing();
+      if (known || late || !playing || !wait_audio_) {
+        if (late && !known && playing && wait_audio_)
           log(2, "no audio packet in stream " + std::to_string(loaded_gen_) +
                      " yet: mpv picks the audio track");
         apid_dirty_ = false;
@@ -399,9 +393,7 @@ void MpvPlayer::run_script_keys()
 uint64_t MpvPlayer::restart_stream(const std::vector<uint8_t> &prefix)
 {
   uint64_t gen = buffer_.restart(prefix);
-  restart_gen_  = gen;
-  current_file_ = false;  // the old one plays on until the new one is loaded
-  shown_        = false;
+  stream_.restart(gen);  // the old one plays on until the new one is loaded
   if (!opts_.stream_dump.empty()) {
     std::lock_guard<std::mutex> lk(dump_mutex_);
     if (dump_file_)
@@ -449,11 +441,9 @@ void MpvPlayer::load_pending(uint64_t gen)
   if (pending_gen_ == 0 || gen != pending_gen_)
     return;
   pending_gen_ = 0;
-  current_file_ = false;
-  want_entry_   = -1;
-  loaded_gen_   = gen;
+  loaded_gen_  = gen;
   // I-frame trick play has no audio of its own, PES no PIDs
-  wait_audio_   = !iframes_ && !pes_;
+  wait_audio_  = !iframes_ && !pes_;
   // mpv 0.38 added an index argument before the options
   const char *cmd[] = {"loadfile", pending_url_.c_str(), "replace", "-1",
                        pending_opts_.c_str(), nullptr};
@@ -561,7 +551,7 @@ void MpvPlayer::set_no_video(bool) {}
 void MpvPlayer::set_audio_pid(int pid)
 {
   pending_apid_ = pid;
-  apid_gen_     = restart_gen_.load();
+  apid_gen_     = stream_.wanted();
   apid_dirty_   = true;
   if (mpv_)
     mpv_wakeup(mpv_);
@@ -621,7 +611,7 @@ int64_t MpvPlayer::stc()
 {
   double t = 0;
   // before the first picture of a stream mpv reports time-pos 0
-  if (!mpv_ || !shown_ || mpv_get_property(mpv_, "time-pos", MPV_FORMAT_DOUBLE, &t) < 0)
+  if (!mpv_ || !stream_.shown() || mpv_get_property(mpv_, "time-pos", MPV_FORMAT_DOUBLE, &t) < 0)
     return -1;
   return int64_t(std::llround(t * 90000.0)) & ((int64_t(1) << 33) - 1);
 }

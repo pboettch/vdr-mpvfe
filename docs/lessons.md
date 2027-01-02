@@ -385,7 +385,10 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   change, and a playback restart counts only after the `START_FILE` of the last
   `loadfile` (its playlist entry from the command reply): 28 of 28 Plays then showed the
   first picture within 0.1 s. The bench's synthetic recordings hit it rarely (2 early
-  reports in 27 Plays, no stall).
+  reports in 27 Plays, no stall). A few instructions of the second race were left: "is
+  this the current file?" and "shown" were two flags, and a restart between the check and
+  the store marked the new stream as shown. `ShownStream` keeps the generation shown and
+  compares it, which no order of the two threads can confuse.
 - **Slow I-frame trickles stall mpv** in several independent ways, each one found in turn:
   - lavf probes for `analyzeduration` of stream time, i.e. ~12 pictures: use 0.05 s;
   - frame threading delays the first output by one picture per thread: one thread;
