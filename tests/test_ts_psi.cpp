@@ -68,6 +68,27 @@ TEST(psi_cache_from_real_capture)
   CHECK(!es[2].is_audio());           // subtitles
 }
 
+TEST(psi_pmt_without_an_end_does_not_grow)
+{
+  // Packets of the PMT PID that never start a new section: all of them were
+  // kept, and then sent to mpv in front of every new stream.
+  TsPsiCache c;
+  auto pat = packet_from_hex(kPat);
+  auto start = packet_from_hex("474084190002b1900084c10000e2d0f000");  // section of 400 bytes
+  auto more = packet_from_hex("47008419");
+  c.feed(pat.data(), 188);
+  c.feed(start.data(), 188);
+  for (int i = 0; i < 10000; i++)
+    c.feed(more.data(), 188);
+  c.feed(start.data(), 188);
+  CHECK(c.psi().size() <= size_t(33 * 188));
+  // a PMT of three packets is still taken, when the next one starts
+  c.feed(more.data(), 188);
+  c.feed(more.data(), 188);
+  c.feed(start.data(), 188);
+  CHECK_EQ(c.psi().size(), size_t(4 * 188));
+}
+
 TEST(psi_tracks_active_audio_pid)
 {
   TsPsiCache c;
