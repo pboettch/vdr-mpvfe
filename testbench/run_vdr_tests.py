@@ -66,6 +66,7 @@ KNOWN_BY_PLUGIN = {"xineliboutput": {
     "frozen_other_hd": "as frozen_clock_hd",
     "stuck_clock_hd": "not checked: the check is for the mpvfe plugin's handling of a clock "
                       "client that shows no picture",
+    "data_reset": "not checked: a fault of the mpvfe plugin",
     "still_skip_sd": "as progress_sd: VDR skips from the frame it takes as shown, far ahead",
     "still_skip_hd": "as progress_hd: VDR skips from the frame it takes as shown, ahead",
     "jump_hd": "as progress_hd: VDR jumps from the frame it takes as shown, ahead",
@@ -795,6 +796,67 @@ def check_stuck_clock(client, work, rec, check):
     ok(check, "replay went on; the picture stood for %.0f s at most" % stood)
 
 
+def vdr_pid(work):
+    return int(open(os.path.join(work, "vdr", "vdr.pid")).read())
+
+
+def cpu_seconds(pid):
+    """CPU time of a process so far, all threads."""
+    f = open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()
+    return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
+
+
+def cpu_share(pid, secs=2.0):
+    t, c = time.time(), cpu_seconds(pid)
+    time.sleep(secs)
+    return (cpu_seconds(pid) - c) / (time.time() - t)
+
+
+def open_control(host="127.0.0.1", port=37890):
+    """A control connection of the bench's own: (socket, client id)."""
+    s = socket.create_connection((host, port), 5)
+    s.sendall(b"CONTROL\r\n")
+    buf = b""
+    while buf.count(b"\r\n") < 2:
+        d = s.recv(4096)
+        if not d:
+            raise EOFError("control connection refused: %r" % buf)
+        buf += d
+    return s, int(buf.split(b"\r\n")[1].split()[1])
+
+
+def check_data_reset(client, work):
+    """A data connection that is reset right after its DATA line (a client
+    killed at that moment). The mpvfe plugin closed it but kept its number
+    for the client: its thread took a whole core, and the next file VDR
+    opened got that number and was closed in turn."""
+    check = "data_reset"
+    if PLUGIN != "mpvfe":
+        return fail(check, "not checked with this plugin")
+    pid = vdr_pid(work)
+    before = cpu_share(pid)
+    ctrl, cid = open_control()
+    ctrl.sendall(b"CONFIG\r\n")
+    time.sleep(0.5)
+    # Once: the next connection would get the same number, and the plugin
+    # then closed that one and the client with it.
+    d = socket.create_connection(("127.0.0.1", 37890), 5)
+    time.sleep(0.3)  # accepted: a reset before that is refused
+    d.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    d.sendall(b"DATA %d 0x7f000001:1 127.0.0.1\r\n" % cid)
+    d.close()  # RST
+    time.sleep(0.3)
+    share = cpu_share(pid)
+    (code, stat), = svdrp.command(["PLUG mpvfe STAT"])
+    ctrl.close()
+    if share > before + 0.3:
+        return fail(check, "VDR uses %.0f %% of a core after the reset, %.0f %% before"
+                    % (100 * share, 100 * before))
+    if any(re.match(r"client %d \S+ ready" % cid, l) for l in stat):
+        return fail(check, "the client counts as connected: %s" % stat)
+    ok(check, "the reset connection is gone, VDR uses %.0f %% of a core" % (100 * share))
+
+
 def check_fastfwd_fields(client, work, rec, check):
     """Fast forward through pictures in two PES each (interlaced HD coded
     as fields): a steady flow of whole pictures, none the decoder rejects,
@@ -1143,6 +1205,7 @@ CHECKS = {
     "clock_client": check_clock_client,
     "frozen_clock_hd": lambda c, w: check_frozen_client(c, w, "HD", "frozen_clock_hd", True),
     "frozen_other_hd": lambda c, w: check_frozen_client(c, w, "HD", "frozen_other_hd", False),
+    "data_reset": check_data_reset,
     "stuck_clock_hd": lambda c, w: check_stuck_clock(c, w, "HD", "stuck_clock_hd"),
     "soak": check_soak,
 }

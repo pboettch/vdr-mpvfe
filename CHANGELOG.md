@@ -43,6 +43,9 @@ mpvfe server plugin (experimental, replaces xineliboutput's server side):
   another client
 * no stop at the cuts of a replay with "Skip edited parts", or at a
   reception gap: PACE counts playing time, not the jump of the timestamps
+* a data connection reset while it is set up no longer leaves its closed
+  descriptor in use (the plugin's thread ran on a full core and could
+  close a file VDR had opened)
 * a client connecting while a menu is open gets all of it
 * smooth fast forward/rewind with interlaced HD coded as fields (PAFF)
 * a client joining a paused replay plays on after Play

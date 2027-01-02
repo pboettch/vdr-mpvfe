@@ -645,6 +645,11 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   470 px, 0.26 s per pixel for a 2 min recording.
 - **Timing based checks need margin and repeats**: run the integration test several times after
   timing related changes.
+- **A stale descriptor shows itself once** (bench `data_reset`): the plugin kept the number of
+  a data connection it had closed, and its thread ran on a full core. Resetting five
+  connections in a row hid that: the second one got the same number, the plugin read the
+  reset from it, closed the client, and all looked clean. A reset before the plugin has
+  accepted the connection is refused (no peer address), so the check waits before it.
 - **A test replay changes the recording's resume point** (and VDR remembers it); start test
   replays at an explicit position.
 - **Without CLOCK a test cannot know which trick picture is on screen**: the newest one

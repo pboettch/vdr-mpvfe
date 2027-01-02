@@ -797,15 +797,18 @@ bool cServer::HandleFirstLine(Pending &p, const std::string &line)
       return false;
     }
     Client &c = *clients_[id];
+    // First the answer: a connection that was reset meanwhile is closed by
+    // the caller and must not become the client's. Its number would then
+    // belong to the next file VDR opens.
+    std::string ok = "DATA\r\n";
+    if (send(p.fd, ok.data(), ok.size(), MSG_NOSIGNAL) != ssize_t(ok.size()))
+      return false;
     if (c.data >= 0)
       close(c.data);
     c.data = p.fd;
     c.data_out.clear();
     c.data_off = 0;
     c.data_queued = 0;
-    std::string ok = "DATA\r\n";
-    if (send(p.fd, ok.data(), ok.size(), MSG_NOSIGNAL) != ssize_t(ok.size()))
-      return false;
     if (!header_.empty())
       QueueDataLocked(c, 0, kStreamVdr, header_.data(), header_.size());
     UpdatePrimaryLocked();
