@@ -101,5 +101,6 @@ struct OsdCommand {
 // Upper bounds to reject garbage before allocating.
 constexpr uint32_t kOsdMaxColors  = 256;
 constexpr uint32_t kOsdMaxDataLen = 64u * 1024 * 1024;
+constexpr uint32_t kOsdMaxPixels  = 4096u * 4096;  // of one bitmap or the OSD; UHD has half
 
 } // namespace vdrfe

@@ -60,7 +60,8 @@ In:
   forward/rewind, slow motion), still pictures, jumps, cutting marks
 * audio track selection, Dolby passthrough (the client decides)
 * OSD: palette and true-color skins (as today: RLE/HDMV, ARGB)
-* keys from the frontend (`cRemote`), as xineliboutput's `XKeySym` and
+* keys from the frontend (`cRemote`, 16 names at most: VDR keeps each until
+  it ends), as xineliboutput's `XKeySym` and
   direct key names
 * discovery on the LAN, `allowed_hosts.conf`-style access control
 * VDR 2.6 and 2.8
@@ -163,6 +164,13 @@ its own queue). Effects:
 * The client buffer can stay as it is; it no longer decides how far VDR
   reads ahead.
 
+The PTS can jump without a flush: "Skip edited parts" goes from a cut to the
+next begin mark within the stream, and recordings have reception gaps.
+The clock keeps the frames handed out as stretches without a jump (a step
+of more than 1 s) and adds up their lengths: the time between two
+stretches is not playing time (bench checks `skip_edited_sd`,
+`skip_edited_hd`).
+
 Live TV is not paced (the broadcast is real time). Trick play is paced by
 pictures: at most 8 I-frames ahead of the one on screen. 4 were too few:
 mpv shows a trick picture only when about 3 more have arrived
@@ -192,6 +200,12 @@ through the queue or, as the clock client, through PACE (bench checks
 not stalled, even when nothing moves on the wire (a radio replay with full
 buffers): CLOCK clients report it, others are sent `GETSTC` once data has
 stood for 5 s. A paused replay never counts (`radio_pause`).
+
+A connection without a first line is closed after 10 s, and at most 16 of
+them wait at a time (`kPendingUs`, `kMaxPending`); a client that opens no
+data connection is closed after 30 s (`kNoDataUs`). Every one takes a
+descriptor of the VDR process, which needs them for recordings (bench
+check `idle_connections`).
 
 A clock client that takes its data but whose picture does not move (it
 never showed the first picture, so it sends no report) held PACE for good; when PACE has held VDR back for 5 s without a
@@ -227,7 +241,7 @@ How the `cDevice` calls map (VDR 2.8.4 `device.h`):
 | `SetAudioTrackDevice`, `SetDigitalAudioDevice`, `SetVolumeDevice`, `SetAudioChannelDevice` | forwarded as today |
 | `GetOsdSize`, `GetVideoSize` | from the client's reported window/video size (as xineliboutput) |
 | `GrabImage` | not supported at first |
-| `cOsdProvider` | true-color OSD when every client announced ARGB (or none is connected), sent as ARGB RLE (or HDMV for palette skins) with dirty rectangles; `CanHandleAreas` gives the same answer for 32 bpp; clients without ARGB get a true color OSD reduced to 256 colors; a copy of each true-color OSD is kept and re-sent whole to a client that connects (xineliboutput re-sends only the dirty pixmaps) |
+| `cOsdProvider` | true-color OSD when every client announced ARGB (or none is connected), sent as ARGB RLE (or HDMV for palette skins) with dirty rectangles; `CanHandleAreas` gives the same answer for 32 bpp; clients without ARGB get a true color OSD reduced to 256 colors; a copy of each OSD is kept and re-sent whole to a client that connects (xineliboutput re-sends only the dirty pixmaps) |
 | keys | `KEY` lines into `cRemote`, both key name schemes |
 
 **Primary client.** With several clients one of them provides the clock:

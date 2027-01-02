@@ -46,6 +46,8 @@ bool parse_osd_header(const uint8_t *p, size_t n, OsdCommandHeader &out)
     return false;
   if (h.has_data && h.datalen > kOsdMaxDataLen)
     return false;
+  if (uint32_t(h.w) * h.h > kOsdMaxPixels)
+    return false;
 
   out = h;
   return true;

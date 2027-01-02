@@ -203,6 +203,12 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   (bench check `osd_reconnect`: the client joining shows the same picture as the one that
   saw the menu open; xineliboutput: 26 % of the OSD differ). The mock does the same with
   `--ext` and sends no picture without it.
+- **VDR's bitmaps belong to the thread that draws** and have no lock. The mpvfe plugin first
+  re-sent palette OSDs from VDR's `cBitmap`s in its server thread: 7 % of the pictures sent
+  while VDR moved the cursor were half drawn, and `Clean()` there takes VDR's dirty marks
+  away. It now keeps a copy of palette OSDs too and re-sends that. Every `CONFIG` line makes
+  the plugin re-send the OSDs, so one raw client can provoke this hundreds of times a second
+  (bench `osd_palette_join`: each re-sent picture must be one VDR has shown).
 - **True-colour OSDs are partial updates.** VDR skins redraw only the changed lines (e.g. two
   menu lines when the cursor moves). ARGB commands paint into a per-window canvas of the OSD
   size, as xine's `osd_manager.c` does; Close (without REFRESH flag) drops the canvas, Size
@@ -323,6 +329,13 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   (`ReportMotion`: two reports of one generation with different positions). A client
   frozen after its first picture does not hold PACE: it reports the same position with speed
   1000, and the server extrapolates from each report, so VDR goes on in real time.
+- **"Skip edited parts" does not flush** (VDR 2.8.4 `dvbplayer.c`, also 2.3.3): at a cut VDR
+  only sets `readIndex` to the next begin mark (`CutIn`), so the PTS jump within the stream.
+  PACE compared the highest PTS handed out with the picture shown, took the jump for data
+  handed out ahead and refused VDR until `PaceWatch` ended the hold after 5 s; the client had
+  3 s, so the picture stood for 2.2-2.4 s at every cut of more than 3 s (bench, VDR 2.8.4;
+  none with `--pace=0`). Reception gaps in recordings are the same case. mpv itself plays over
+  the jump ("Reset playback due to audio timestamp reset").
 - **Passthrough after a replay start stood at the first picture** (TrueNAS client, mpv 0.40,
   PipeWire 1.4.2, HDMI, seen once on 2027-01-01): from a live channel with AC-3 passthrough
   to a recording whose AC-3 track passes through too, mpv reopened `ao/pulse` with the same
@@ -378,7 +391,10 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   change, and a playback restart counts only after the `START_FILE` of the last
   `loadfile` (its playlist entry from the command reply): 28 of 28 Plays then showed the
   first picture within 0.1 s. The bench's synthetic recordings hit it rarely (2 early
-  reports in 27 Plays, no stall).
+  reports in 27 Plays, no stall). A few instructions of the second race were left: "is
+  this the current file?" and "shown" were two flags, and a restart between the check and
+  the store marked the new stream as shown. `ShownStream` keeps the generation shown and
+  compares it, which no order of the two threads can confuse.
 - **Slow I-frame trickles stall mpv** in several independent ways, each one found in turn:
   - lavf probes for `analyzeduration` of stream time, i.e. ~12 pictures: use 0.05 s;
   - frame threading delays the first output by one picture per thread: one thread;
@@ -528,6 +544,18 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   empty include and link flags, and the build fails on `mpv/client.h`. CMake uses the
   pkg-config result only when it has libraries, else it searches `/opt/homebrew` and
   `/usr/local`.
+- **A frozen client holds up VDR's thread.** `SYNC` and `FLUSH` wait up to 1 s for a reply,
+  and a paused client is never closed as stalled: with a stopped client, 5 still pictures in
+  a paused replay made VDR wait 12 times. Now it waits once; the client counts again as soon
+  as it sends anything (bench `frozen_paused_hd`). The container has no syslog, where "no
+  reply to ..." goes: the check binds `/dev/log` itself and reads it in a thread (unread, the
+  socket's short queue blocks VDR).
+- **A server that vanishes leaves the connections open**: without keepalive settings of its
+  own the client showed its last picture for 2 h (system default), or about 15 min when it had
+  sent something that was never acknowledged (CLOCK lines). Keepalive sends no probes in that
+  second case; the data connection, on which the client never sends, notices it all the same.
+  The integration check `dead-server` cuts the line with `ip link set lo down` in a network
+  namespace (`unshare -rn`, no root needed; Ubuntu 24.04 may forbid it: skipped).
 - **MSG_NOSIGNAL and SIGPIPE on macOS**: older SDKs lack `MSG_NOSIGNAL`; `SO_NOSIGPIPE` on
   the socket is the macOS way to keep a write to a closed connection from raising SIGPIPE.
 - **dylibbundler leaves libmpv with a duplicate LC_RPATH**: it rewrites every rpath to the
@@ -638,6 +666,11 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   470 px, 0.26 s per pixel for a 2 min recording.
 - **Timing based checks need margin and repeats**: run the integration test several times after
   timing related changes.
+- **A stale descriptor shows itself once** (bench `data_reset`): the plugin kept the number of
+  a data connection it had closed, and its thread ran on a full core. Resetting five
+  connections in a row hid that: the second one got the same number, the plugin read the
+  reset from it, closed the client, and all looked clean. A reset before the plugin has
+  accepted the connection is refused (no peer address), so the check waits before it.
 - **A test replay changes the recording's resume point** (and VDR remembers it); start test
   replays at an explicit position.
 - **Without CLOCK a test cannot know which trick picture is on screen**: the newest one

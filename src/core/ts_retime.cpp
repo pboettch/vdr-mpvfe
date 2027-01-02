@@ -136,10 +136,12 @@ void TsRetimer::process_pes(uint8_t *data, size_t len)
 
 void TsRetimer::rewrite_pes(uint8_t *pes, size_t n)
 {
+  if (n < 14)
+    return;  // cut before the end of a PTS
   if (pes[0] != 0 || pes[1] != 0 || pes[2] != 1 || (pes[3] & 0xf0) != 0xe0)
     return;  // not a video PES
   int flags = pes[7] >> 6;
-  if (flags < 2 || n < 14)
+  if (flags < 2)
     return;  // no PTS
   bool has_dts = flags == 3;
   if (has_dts && n < 19)

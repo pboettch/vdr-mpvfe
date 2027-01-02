@@ -64,11 +64,18 @@ KNOWN_BY_PLUGIN = {"xineliboutput": {
     "frozen_clock_hd": "not checked: the check is for the mpvfe plugin's closing of a frozen "
                        "client",
     "frozen_other_hd": "as frozen_clock_hd",
+    "frozen_paused_hd": "as frozen_clock_hd",
+    "osd_palette_join": "as frozen_clock_hd",
     "stuck_clock_hd": "not checked: the check is for the mpvfe plugin's handling of a clock "
                       "client that shows no picture",
+    "data_reset": "not checked: a fault of the mpvfe plugin",
+    "idle_connections": "not checked: as data_reset",
+    "remote_names": "not checked: as data_reset",
     "still_skip_sd": "as progress_sd: VDR skips from the frame it takes as shown, far ahead",
     "still_skip_hd": "as progress_hd: VDR skips from the frame it takes as shown, ahead",
     "jump_hd": "as progress_hd: VDR jumps from the frame it takes as shown, ahead",
+    "skip_edited_sd@2.6": "VDR 2.6 with this plugin hands out too little data after the cut: the "
+                          "client runs dry 7 s later, for about 2.5 s",
     "join_paused_hd": "not paced: VDR reads about 20 s ahead of the picture shown, and a "
                       "client joining the paused replay goes on from there",
     "fastfwd_fields": "not paced, about 150 trick pictures a second: some come without their "
@@ -665,6 +672,92 @@ def check_frozen_client(client, work, rec, check, freeze_clock):
     ok(check, "replay went on; it stood for %.0f s after the freeze" % stood)
 
 
+class VdrSyslog:
+    """VDR's log messages: it writes them to syslog, which the container
+    does not have (vdr.log holds only what goes to stderr). Opened lazily
+    by the C library, so it can appear while VDR runs. A thread reads:
+    VDR stands still when the socket's short queue is full."""
+
+    def __init__(self):
+        if os.path.exists("/dev/log"):
+            os.unlink("/dev/log")
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.sock.bind("/dev/log")
+        os.chmod("/dev/log", 0o666)
+        self.sock.settimeout(0.2)
+        self.lines = []
+        self.stop = False
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread.start()
+
+    def _read(self):
+        while not self.stop:
+            try:
+                self.lines.append(self.sock.recv(65536).decode(errors="replace"))
+            except socket.timeout:
+                pass
+
+    def count(self, text):
+        """Messages with this text so far."""
+        return sum(text in l for l in list(self.lines))
+
+    def close(self):
+        os.unlink("/dev/log")
+        self.stop = True
+        self.thread.join()
+        self.sock.close()
+
+
+def check_frozen_paused(client, work, rec, check):
+    """The only client freezes (SIGSTOP) while replay is paused, when it is
+    never closed: keys that show another picture do not wait for it every
+    time. VDR's thread stood for 1 s per request, 2 s per picture. Once the
+    client runs again, it is asked again and Play goes on."""
+    if PLUGIN != "mpvfe":
+        return fail(check, "not checked with this plugin")
+    n = recordings()[rec]
+    syslog = VdrSyslog()
+    p, log, _ = run_client(client, work, check, "sleep:1000", 40)
+    time.sleep(2)
+    svdrp.command(["PLAY %d 0:00:20" % n])
+    time.sleep(4)
+    svdrp.command(["HITK Pause"])
+    time.sleep(2)
+
+    def waits():
+        return syslog.count("no reply to ")
+
+    before = waits()
+    p.send_signal(signal.SIGSTOP)
+    for key in "33131":  # the only ones that show a still picture then
+        svdrp.command(["HITK " + key])
+        time.sleep(2.5)
+    frozen = waits() - before
+    p.send_signal(signal.SIGCONT)
+    time.sleep(2)
+    svdrp.command(["HITK 3"])
+    time.sleep(1.5)
+    again = waits() - before - frozen
+    syslog.close()
+    svdrp.command(["HITK Play"])
+    t_play = time.time()
+    p.wait()
+    svdrp.command(["HITK Stop"])
+    after = status_positions(log, since=t_play + 2)
+    if frozen < 1:
+        return fail(check, "VDR asked the frozen client nothing")
+    if frozen > 1:
+        return fail(check, "VDR waited %d times for the frozen client" % frozen)
+    if again:
+        return fail(check, "no answer from the client after it runs again")
+    if len(after) < 3:
+        return fail(check, "no picture after Play")
+    moved, took = after[-1][1] - after[0][1], after[-1][0] - after[0][0]
+    if abs(moved - took) > 1.0:
+        return fail(check, "after Play the picture moved %.1f s in %.1f s" % (moved, took))
+    ok(check, "VDR waited for the frozen client once, then it played on")
+
+
 class StuckClient:
     """A client of the mpvfe plugin that takes all its data but never shows
     a picture, so it sends no CLOCK report: a vdr-mpvfe whose audio output
@@ -795,6 +888,156 @@ def check_stuck_clock(client, work, rec, check):
     ok(check, "replay went on; the picture stood for %.0f s at most" % stood)
 
 
+def vdr_pid(work):
+    return int(open(os.path.join(work, "vdr", "vdr.pid")).read())
+
+
+def cpu_seconds(pid):
+    """CPU time of a process so far, all threads."""
+    f = open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()
+    return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
+
+
+def cpu_share(pid, secs=2.0):
+    t, c = time.time(), cpu_seconds(pid)
+    time.sleep(secs)
+    return (cpu_seconds(pid) - c) / (time.time() - t)
+
+
+def open_control(host="127.0.0.1", port=37890):
+    """A control connection of the bench's own: (socket, client id)."""
+    s = socket.create_connection((host, port), 5)
+    s.sendall(b"CONTROL\r\n")
+    buf = b""
+    while buf.count(b"\r\n") < 2:
+        d = s.recv(4096)
+        if not d:
+            raise EOFError("control connection refused: %r" % buf)
+        buf += d
+    return s, int(buf.split(b"\r\n")[1].split()[1])
+
+
+def check_data_reset(client, work):
+    """A data connection that is reset right after its DATA line (a client
+    killed at that moment). The mpvfe plugin closed it but kept its number
+    for the client: its thread took a whole core, and the next file VDR
+    opened got that number and was closed in turn."""
+    check = "data_reset"
+    if PLUGIN != "mpvfe":
+        return fail(check, "not checked with this plugin")
+    pid = vdr_pid(work)
+    before = cpu_share(pid)
+    ctrl, cid = open_control()
+    ctrl.sendall(b"CONFIG\r\n")
+    time.sleep(0.5)
+    # Once: the next connection would get the same number, and the plugin
+    # then closed that one and the client with it.
+    d = socket.create_connection(("127.0.0.1", 37890), 5)
+    time.sleep(0.3)  # accepted: a reset before that is refused
+    d.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    d.sendall(b"DATA %d 0x7f000001:1 127.0.0.1\r\n" % cid)
+    d.close()  # RST
+    time.sleep(0.3)
+    share = cpu_share(pid)
+    (code, stat), = svdrp.command(["PLUG mpvfe STAT"])
+    ctrl.close()
+    if share > before + 0.3:
+        return fail(check, "VDR uses %.0f %% of a core after the reset, %.0f %% before"
+                    % (100 * share, 100 * before))
+    if any(re.match(r"client %d \S+ ready" % cid, l) for l in stat):
+        return fail(check, "the client counts as connected: %s" % stat)
+    ok(check, "the reset connection is gone, VDR uses %.0f %% of a core" % (100 * share))
+
+
+def check_idle_connections(client, work):
+    """Connections that say nothing, and a client without a data connection,
+    are closed. The mpvfe plugin kept all of them for good: at VDR's limit
+    of open files no recording could start, and the plugin's thread took a
+    whole core because it could not accept the next one."""
+    check = "idle_connections"
+    if PLUGIN != "mpvfe":
+        return fail(check, "not checked with this plugin")
+    pid = vdr_pid(work)
+    fds = lambda: len(os.listdir("/proc/%d/fd" % pid))
+    svdrp.command(["PLUG mpvfe STAT"])
+    before = fds()
+    ctrl, cid = open_control()
+    idle = []
+    for _ in range(60):
+        idle.append(socket.create_connection(("127.0.0.1", 37890), 5))
+        time.sleep(0.01)
+    time.sleep(0.5)
+    most = fds() - before
+    # a real client gets in meanwhile
+    p, log, _ = run_client(client, work, check, "sleep:1000", 5)
+    p.wait()
+    text = open(log, errors="replace").read()
+    served = "<- CONFIG END" in text and "connection lost" not in text
+    time.sleep(7)
+    later = fds() - before
+    # No descriptors left for the next connection: VDR's limit, as root in
+    # the container lowered to what is open now.
+    lim = subprocess.run(["setpriv", "--reuid=vdr", "--regid=vdr", "--clear-groups", "prlimit",
+                          "--pid", str(pid), "--nofile=%d:" % (fds_max(pid) + 1)],
+                         capture_output=True, text=True)
+    extra = [socket.create_connection(("127.0.0.1", 37890), 5) for _ in range(3)]
+    share = cpu_share(pid)
+    time.sleep(20)
+    ctrl.settimeout(2)
+    try:  # CONTROL without DATA: closed after 30 s
+        closed = not ctrl.recv(4096)
+    except socket.timeout:
+        closed = False
+    for s in idle + extra + [ctrl]:
+        s.close()
+    if lim.returncode:
+        return fail(check, "cannot set VDR's file limit: %s" % lim.stderr.strip())
+    if not served:
+        return fail(check, "a client could not connect next to the idle connections")
+    if most > 20 or later > 2:
+        return fail(check, "60 idle connections: %d kept at once, %d after 12 s" % (most, later))
+    if share > 0.3:
+        return fail(check, "without free descriptors VDR uses %.0f %% of a core" % (100 * share))
+    if not closed:
+        return fail(check, "a client without a data connection is kept")
+    ok(check, "60 idle connections: %d kept at once, %d after 12 s; without free descriptors "
+       "VDR uses %.0f %% of a core" % (most, later, 100 * share))
+
+
+def fds_max(pid):
+    """Highest descriptor number a process has open."""
+    return max(int(f) for f in os.listdir("/proc/%d/fd" % pid))
+
+
+def check_remote_names(client, work):
+    """Keys under ever new remote names ("KEY <remote> <key>"): the mpvfe
+    plugin made a cRemote of each, which VDR keeps until it ends."""
+    check = "remote_names"
+    if PLUGIN != "mpvfe":
+        return fail(check, "not checked with this plugin")
+    pid = vdr_pid(work)
+    ctrl, cid = open_control()
+
+    def send(first, n):
+        for i in range(first, first + n):
+            ctrl.sendall(b"KEY %06d%s none\r\n" % (i, b"x" * 3000))
+        # answered once all lines before it are handled
+        ctrl.sendall(b"PIPE OPEN\r\n")
+        buf = b""
+        while b"PIPE: " not in buf:
+            buf += ctrl.recv(4096)
+
+    ctrl.settimeout(60)
+    send(0, 100)
+    before = rss_kb(pid)
+    send(100, 10000)  # 30 MB of names
+    grown = rss_kb(pid) - before
+    ctrl.close()
+    if grown > 5000:
+        return fail(check, "10000 remote names: VDR grew by %d kB" % grown)
+    ok(check, "10000 remote names: VDR grew by %d kB" % grown)
+
+
 def check_fastfwd_fields(client, work, rec, check):
     """Fast forward through pictures in two PES each (interlaced HD coded
     as fields): a steady flow of whole pictures, none the decoder rejects,
@@ -857,6 +1100,34 @@ def check_jump(client, work, rec, check):
     if abs(moved - took) > 1.0:
         return fail(check, "after the jump the picture moved %.1f s in %.1f s" % (moved, took))
     ok(check, "jumped %+.1f s, then in real time" % jumped)
+
+
+def check_skip_edited(client, work, rec, check):
+    """"Skip edited parts" on: a replay from 0:00:28 goes from the cut at
+    0:00:40 straight on at 0:01:00. VDR does not flush there, the PTS jump
+    within the stream. The mpvfe plugin took the jump for 20 s of data
+    handed out ahead and held VDR (PACE): the picture stood for 2.3 s."""
+    n = recordings()[rec]
+    p, log, osd = run_client(client, work, check, "sleep:1000", 26)
+    time.sleep(2)
+    svdrp.command(["PLAY %d 0:00:28" % n])
+    p.wait()
+    svdrp.command(["HITK Stop"])
+    pts0 = start_pts(work, rec)
+    pos = [(t, q - pts0) for t, q in status_positions(log)]
+    before = [(t, q) for t, q in pos if 30 <= q <= 38.5]
+    after = [(t, q) for t, q in pos if 63 <= q <= 75]
+    if not before or not after:
+        return fail(check, "no picture before or after the cut: %s" % ["%.1f" % q for _, q in pos])
+    between = [q for _, q in pos if 41 < q < 59]
+    if between:
+        return fail(check, "pictures of the part cut out: %s" % ["%.1f" % q for q in between])
+    (t0, q0), (t1, q1) = before[0], after[-1]
+    lost = (t1 - t0) - (q1 - q0 - 20.0)
+    if abs(lost) > 1.0:
+        return fail(check, "the cut took %.1f s: %s" % (lost, " ".join(
+            "%.1f:%.1f" % (t - t0, q) for t, q in pos if t >= t0)))
+    ok(check, "over the cut in real time (%+.1f s)" % lost)
 
 
 def own_address():
@@ -1082,6 +1353,115 @@ def check_osd_reconnect(client, work):
        % (100 * diff))
 
 
+class OsdRecorder:
+    """A client of the bench's own without ARGB, which gets VDR's OSD as
+    palette pictures. Records them in order: (re-sent?, window, the command
+    without its flags). Every CONFIG line makes the plugin re-send all open
+    OSDs, as for a client that connects."""
+
+    SET = (2, 10, 11)  # Set_RLE, Set_HDMV, Set_LUT8
+
+    def __init__(self):
+        self.ctrl, cid = open_control()
+        self.ctrl.sendall(b"CONFIG\r\n")
+        self.data = socket.create_connection(("127.0.0.1", 37890), 5)
+        self.data.sendall(b"DATA %d 0x7f000001:1 127.0.0.1\r\n" % cid)
+        self.pictures = []
+        self.other = set()  # commands with a picture in another format
+        self.error = None
+        for f in (self._read_osd, self._drain):
+            threading.Thread(target=f, daemon=True).start()
+
+    def _drain(self):
+        try:
+            while self.data.recv(65536):
+                pass
+        except OSError:
+            pass
+
+    def _read_osd(self):
+        f = self.ctrl.makefile("rb")
+        try:
+            for line in iter(f.readline, b""):
+                if line != b"OSDCMD\r\n":
+                    continue
+                h = f.read(62)
+                datalen, = struct.unpack(">I", h[24:28])
+                colors, = struct.unpack(">I", h[40:44])
+                body = f.read(4 * colors if any(h[44:52]) else 0)
+                body += f.read(datalen if any(h[32:40]) else 0)
+                if h[1] in self.SET:
+                    self.pictures.append((bool(h[60] & 2), h[2], h[:60] + h[61:] + body))
+                elif h[1] in (12, 13):
+                    self.other.add(h[1])
+        except (OSError, struct.error, IndexError) as e:
+            self.error = e
+
+    def refresh(self):
+        self.ctrl.sendall(b"CONFIG\r\n")
+
+    def close(self):
+        for s in (self.ctrl, self.data):
+            s.shutdown(socket.SHUT_RDWR)
+            s.close()
+
+
+def check_osd_palette_join(client, work):
+    """The palette version of osd_reconnect, with clients connecting all the
+    time while VDR moves the cursor in its menu: what they are sent is a
+    picture VDR has shown, whole, and at the end the one on the screen. The
+    mpvfe plugin read VDR's bitmaps in its own thread while VDR drew."""
+    check = "osd_palette_join"
+    if PLUGIN != "mpvfe":
+        return fail(check, "not checked with this plugin")
+    rec = OsdRecorder()
+    time.sleep(1)
+    svdrp.command(["HITK Menu"])
+    time.sleep(2)
+    stop = threading.Event()
+
+    def join():
+        while not stop.is_set():
+            rec.refresh()
+            time.sleep(0.002)
+
+    joiner = threading.Thread(target=join)
+    joiner.start()
+    for i in range(60):
+        svdrp.command(["HITK " + ("Down" if i % 6 < 3 else "Up")])
+        time.sleep(0.1)
+    stop.set()
+    joiner.join()
+    time.sleep(1)  # all of it has arrived
+    rec.refresh()
+    time.sleep(1)
+    pictures = list(rec.pictures)
+    svdrp.command(["HITK Back"])
+    rec.close()
+    if rec.error or rec.other or not pictures:
+        return fail(check, "no palette OSD: %d pictures, other commands %s, %s"
+                    % (len(pictures), sorted(rec.other), rec.error))
+    shown, last, drawn, sent_again, never = set(), {}, 0, 0, 0
+    for again, wnd, picture in pictures:
+        if again:
+            sent_again += 1
+            never += picture not in shown
+        else:
+            drawn += 1
+            shown.add(picture)
+            last[wnd] = picture
+    if sent_again < 100 or drawn < 20:
+        return fail(check, "only %d pictures shown, %d sent again" % (drawn, sent_again))
+    if never:
+        return fail(check, "%d of %d pictures for clients that connect were never shown "
+                    "(half drawn)" % (never, sent_again))
+    again, wnd, picture = pictures[-1]
+    if not again or picture != last.get(wnd):
+        return fail(check, "a client that connects last does not get the picture shown")
+    ok(check, "%d pictures for clients that connect, each one among the %d VDR showed"
+       % (sent_again, drawn))
+
+
 CHECKS = {
     "progress_sd": lambda c, w: check_replay_progress(c, w, "SD", "progress_sd", 120.0),
     "progress_hd": lambda c, w: check_replay_progress(c, w, "HD", "progress_hd", 120.0),
@@ -1100,11 +1480,14 @@ CHECKS = {
     "mixed_fastfwd_hd": lambda c, w: check_resume(c, w, "HD", "mixed_fastfwd_hd", "FORWARD",
                                                   "0:00:20", fbfe=True),
     "osd_reconnect": check_osd_reconnect,
+    "osd_palette_join": check_osd_palette_join,
     "last_mark_hd": lambda c, w: check_last_mark(c, w, "HD", "last_mark_hd"),
     "last_mark_sd": lambda c, w: check_last_mark(c, w, "SD", "last_mark_sd"),
     "still_skip_sd": lambda c, w: check_still_skip(c, w, "SD", "still_skip_sd"),
     "still_skip_hd": lambda c, w: check_still_skip(c, w, "HD", "still_skip_hd"),
     "jump_hd": lambda c, w: check_jump(c, w, "HD", "jump_hd"),
+    "skip_edited_sd": lambda c, w: check_skip_edited(c, w, "SD", "skip_edited_sd"),
+    "skip_edited_hd": lambda c, w: check_skip_edited(c, w, "HD", "skip_edited_hd"),
     "join_paused_hd": lambda c, w: check_join_paused(c, w, "HD", "join_paused_hd"),
     "fastfwd_fields": lambda c, w: check_fastfwd_fields(c, w, "FIELDS", "fastfwd_fields"),
     "pes_progress": lambda c, w: check_replay_progress(c, w, "PES", "pes_progress", 120.0),
@@ -1113,6 +1496,10 @@ CHECKS = {
     "clock_client": check_clock_client,
     "frozen_clock_hd": lambda c, w: check_frozen_client(c, w, "HD", "frozen_clock_hd", True),
     "frozen_other_hd": lambda c, w: check_frozen_client(c, w, "HD", "frozen_other_hd", False),
+    "frozen_paused_hd": lambda c, w: check_frozen_paused(c, w, "HD", "frozen_paused_hd"),
+    "data_reset": check_data_reset,
+    "idle_connections": check_idle_connections,
+    "remote_names": check_remote_names,
     "stuck_clock_hd": lambda c, w: check_stuck_clock(c, w, "HD", "stuck_clock_hd"),
     "soak": check_soak,
 }
@@ -1131,6 +1518,8 @@ CHECK_SETUP = {
     "still_skip_sd": "AdaptiveSkipInitial = 7",
     "still_skip_hd": "AdaptiveSkipInitial = 7",
     "jump_hd": "SkipSeconds = 30",
+    "skip_edited_sd": "SkipEdited = 1",
+    "skip_edited_hd": "SkipEdited = 1",
 }
 
 

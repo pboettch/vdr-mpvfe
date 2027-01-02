@@ -10,6 +10,7 @@
 #pragma once
 
 #include "clock.h"
+#include "stream_header.h"
 
 #include <vdr/thread.h>
 #include <vdr/tools.h>
@@ -64,9 +65,9 @@ public:
 
   // Stream data (TS or PES) for every client.
   void Play(const uint8_t *data, size_t len);
-  // PAT/PMT for clients that connect mid-stream (sent first on their
-  // data connection). `reset`: start a new header (PAT).
-  void SetHeader(const uint8_t *data, size_t len, bool reset);
+  // A TS packet of the PAT or a PMT, for clients that connect mid-stream
+  // (sent first on their data connection).
+  void SetHeader(const uint8_t *ts, bool pat);
   void ClearHeader();
 
   uint64_t StreamPos();
@@ -74,8 +75,8 @@ public:
   // State for SVDRP "PLUG mpvfe STAT" (debugging and tests).
   std::string Stat();
 
-  // TOKEN + command, wait for RESULT. Returns the result, -1 on timeout or
-  // without clients.
+  // TOKEN + command, wait for RESULT. Returns the result, -1 on timeout,
+  // without clients, or at once if every client is silent.
   int Rpc(const std::string &cmd, int timeout_ms);
   // GETSTC for clients without CLOCK. -1 on timeout.
   int64_t RequestStc(int timeout_ms);
@@ -142,10 +143,15 @@ private:
     int64_t stc_asked_us = 0;   // last GETSTC sent to ask that
     bool dead = false;          // closed by the server thread
     const char *dead_why = "";
+    int64_t since_us = 0;       // when it connected
     // Its picture stood while it held PACE (PaceWatch): not the clock until
     // its picture moves again.
     bool clock_stuck = false;
     ReportMotion motion;
+    // It left a request unanswered and has sent nothing since (frozen):
+    // requests go out to it, but VDR does not wait for it again.
+    bool silent = false;
+    int64_t heard_us = 0;       // last time it sent something
     bool ready() const { return ctrl >= 0 && data >= 0 && config_ok && !dead; }
   };
   // A connection that has not said what it is yet.
@@ -155,6 +161,7 @@ private:
     std::string ip;
     std::string inbuf;
     std::string out;
+    int64_t since_us = 0;       // when it was accepted
   };
 
   ServerConfig cfg_;
@@ -165,8 +172,10 @@ private:
   std::mutex mtx_;
   std::condition_variable cv_;
   std::vector<std::unique_ptr<Client>> clients_;  // index = client id
-  std::vector<Pending> pending_;
-  std::vector<uint8_t> header_;
+  std::vector<Pending> pending_;                  // oldest first
+  int remotes_ = 0;              // cRemote objects made for clients' keys
+  int64_t accept_after_us_ = 0;  // no descriptors left: not before this
+  StreamHeader header_;
   std::map<std::string, std::string> state_;
   std::vector<std::string> state_order_;
   uint64_t stream_pos_ = 0;
@@ -191,6 +200,7 @@ private:
   void UpdatePrimaryLocked();
 
   void Accept();
+  void ExpirePendingLocked(int64_t now_us);
   void HandleDiscovery();
   void ReadPending(size_t i);
   void ReadClient(Client &c);

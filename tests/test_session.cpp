@@ -1028,3 +1028,23 @@ TEST(session_clock_survives_other_ext_lines)
   f.s.handle_line("EXT");  // nothing enabled
   CHECK(!f.s.clock_on());
 }
+
+TEST(session_limits_impossible_values)
+{
+  Fixture f;
+  // a FLUSH for data that never comes, with a timeout of weeks: the control
+  // connection stood still for that long
+  auto t0 = std::chrono::steady_clock::now();
+  f.s.handle_line("TOKEN 7");
+  f.s.handle_line("FLUSH 2147483647 999999 0");
+  CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
+  CHECK_EQ(f.sent.back(), std::string("RESULT 7 0"));
+  f.s.handle_line("FLUSH -2147483648 999999 0");
+  // trick speeds: VDR's are 63 at most
+  f.s.handle_line("TRICKSPEED -2147483648");
+  CHECK_EQ(f.player.speed, 64.0);
+  f.s.handle_line("TRICKSPEED 2147483647");
+  CHECK_EQ(f.player.speed, 1.0 / 64);
+  f.s.handle_line("TRICKSPEED -12");
+  CHECK_EQ(f.player.speed, 12.0);
+}

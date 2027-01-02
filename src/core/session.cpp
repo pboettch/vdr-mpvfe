@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "session.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cinttypes>
 #include <cstdio>
@@ -21,6 +22,11 @@ constexpr int64_t kPtsMask   = (int64_t(1) << 33) - 1;  // 33 bit PTS
 // first PTS an audio one. VDR's FindIndex() only knows frames sent since
 // the flush, so it still finds the first one.
 constexpr int64_t kBeforeFirst = 2 * 90000;
+// Limits for values from the server, well beyond real ones: VDR's trick
+// speeds end at 63, and a FLUSH is meant to wait a moment (still pictures:
+// 60 ms).
+constexpr int kMaxTrickSpeed = 64;
+constexpr int kMaxFlushMs    = 2000;
 
 // set while the data thread handles an in-band control line
 thread_local bool in_band_line = false;
@@ -494,6 +500,7 @@ void Session::handle_line(const std::string &line)
     int timeout = 0, frame = 0;
     uint64_t offset = 0;
     std::sscanf(line.c_str() + 6, "%d %" SCNu64 " %d", &timeout, &offset, &frame);
+    timeout = std::clamp(timeout, 0, kMaxFlushMs);
     // wait until all data up to `offset` has been received
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
     for (;;) {
@@ -525,7 +532,7 @@ void Session::handle_line(const std::string &line)
 
   } else if (starts_with(line, "TRICKSPEED ")) {
     if (std::sscanf(line.c_str() + 11, "%d", &i1) == 1)
-      apply_trick_speed(i1, line.find("Back") != std::string::npos);
+      apply_trick_speed(std::clamp(i1, -kMaxTrickSpeed, kMaxTrickSpeed), line.find("Back") != std::string::npos);
 
   } else if (starts_with(line, "STILL ")) {
     // xineliboutput's StillPicture: STILL 1, the picture (three times), FLUSH

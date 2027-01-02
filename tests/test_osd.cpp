@@ -76,6 +76,30 @@ TEST(osd_header_rejects_short_and_huge)
   CHECK(!parse_osd_header(buf, sizeof(buf), r));
 }
 
+TEST(osd_header_rejects_impossible_sizes)
+{
+  // A bitmap is allocated from its size alone: 65535x65535 with a few bytes
+  // of data are 17 GB.
+  auto accepts = [](OsdCmdId cmd, int w, int h) {
+    OsdCommandHeader o, r;
+    o.cmd = cmd;
+    o.w = uint16_t(w);
+    o.h = uint16_t(h);
+    uint8_t buf[62];
+    write_osd_header(o, buf);
+    return parse_osd_header(buf, sizeof(buf), r);
+  };
+  for (OsdCmdId cmd : {OsdCmdId::Size, OsdCmdId::SetRle, OsdCmdId::SetArgbRle}) {
+    CHECK(accepts(cmd, 1920, 1080));
+    CHECK(accepts(cmd, 3840, 2160));
+    CHECK(accepts(cmd, 4096, 4096));
+    CHECK(!accepts(cmd, 65535, 65535));
+    CHECK(!accepts(cmd, 4096, 4097));
+    CHECK(!accepts(cmd, 65535, 300));
+  }
+  CHECK(accepts(OsdCmdId::Close, 0, 0));
+}
+
 TEST(compositor_size_set_close)
 {
   OsdCompositor c;

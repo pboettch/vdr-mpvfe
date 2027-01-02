@@ -178,17 +178,27 @@ bool H264Renumber::parse_sps(const std::vector<uint8_t> &rbsp)
           continue;
         int size = l < 6 ? 16 : 64, last = 8, next = 8;
         for (int j = 0; j < size && b.ok(); j++) {
-          if (next != 0)
-            next = (last + b.se() + 256) % 256;
+          if (next != 0) {
+            int32_t step = b.se();
+            if (step < -128 || step > 127)
+              return false;
+            next = (last + step + 256) % 256;
+          }
           last = next == 0 ? last : next;
         }
       }
     }
   }
-  s.log2_max_frame_num = int(b.ue()) + 4;
-  s.poc_type = int(b.ue());
+  uint32_t fn_bits = b.ue(), poc_type = b.ue();  // the former minus 4
+  if (fn_bits > 12 || poc_type > 2)
+    return false;
+  s.log2_max_frame_num = int(fn_bits) + 4;
+  s.poc_type = int(poc_type);
   if (s.poc_type == 0) {
-    s.log2_max_poc_lsb = int(b.ue()) + 4;
+    uint32_t lsb_bits = b.ue();
+    if (lsb_bits > 12)
+      return false;
+    s.log2_max_poc_lsb = int(lsb_bits) + 4;
   } else if (s.poc_type == 1) {
     b.u(1);
     b.se();
@@ -202,7 +212,7 @@ bool H264Renumber::parse_sps(const std::vector<uint8_t> &rbsp)
   b.ue();  // width
   b.ue();  // height
   s.frame_mbs_only = b.u(1);
-  if (!b.ok() || s.log2_max_frame_num > 16 || s.log2_max_poc_lsb > 16 || s.poc_type > 2)
+  if (!b.ok())
     return false;
   s.valid = true;
   sps_[id] = s;

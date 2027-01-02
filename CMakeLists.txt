@@ -138,8 +138,10 @@ if(VDRFE_BUILD_TESTS)
     tests/test_retime.cpp
     tests/test_h264_renumber.cpp
     tests/test_stream_buffer.cpp
+    tests/test_shown_stream.cpp
     tests/test_options.cpp
     tests/test_plugin_clock.cpp
+    tests/test_plugin_header.cpp
     tests/test_quantize.cpp
     src/app/stream_buffer.cpp
     src/app/options.cpp
@@ -156,6 +158,6 @@ if(VDRFE_BUILD_TESTS)
     add_test(NAME integration
       COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/testbench/run_integration.py
               $<TARGET_FILE:vdr-mpvfe> ${CMAKE_BINARY_DIR}/testmedia)
-    set_tests_properties(integration PROPERTIES TIMEOUT 300)
+    set_tests_properties(integration PROPERTIES TIMEOUT 480)
   endif()
 endif()

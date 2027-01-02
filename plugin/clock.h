@@ -51,6 +51,13 @@ public:
   // A video frame with this PTS was handed out in the current generation.
   void frame_sent(int64_t pts);
 
+  // The PTS can jump within a generation, without a flush: VDR skips the
+  // parts between cutting marks ("Skip edited parts"), and recordings have
+  // reception gaps. A step of more than this between two frames in a row
+  // starts a new stretch; the time between two stretches is not playing
+  // time. Frames in coding order are less than this apart.
+  static constexpr int64_t kJump = 90000;  // 1 s
+
   // In I-frame trick play one picture can come in several video PES: an
   // interlaced picture coded as two fields (PAFF, common in HD broadcasts)
   // has one PES per field, 20 ms apart. A PES within this of the previous
@@ -69,16 +76,18 @@ public:
   int64_t stc(int64_t now_us) const;
 
   // PACE: how far the handed out data reaches beyond the picture on
-  // screen. In normal play in 90 kHz ticks, in I-frame trick play in
-  // pictures. Zero while nothing was handed out.
+  // screen. In normal play in 90 kHz ticks of playing time (PTS jumps do
+  // not count), in I-frame trick play in pictures. Zero while nothing was
+  // handed out.
   int64_t ahead_ticks(int64_t now_us) const;
   int     ahead_pictures() const;
 
   uint64_t gen() const { return gen_; }
   bool shown() const { return have_report_; }
   bool sent_any() const { return !sent_.empty(); }
-  // Highest PTS handed out (B-frames come after their reference).
-  int64_t max_sent() const { return max_sent_; }
+  // Highest PTS handed out since the last jump (B-frames come after their
+  // reference), -1: none.
+  int64_t max_sent() const { return stretches_.empty() ? -1 : stretches_.back().last; }
 
 private:
   uint64_t gen_ = 0;
@@ -87,8 +96,14 @@ private:
   // Video frames handed out in this generation, in order (bounded).
   std::deque<int64_t> sent_;  // in I-frame trick play one per picture
   int64_t last_sent_ = -1;    // PTS of the last video PES handed out
-  int64_t first_sent_ = -1;
-  int64_t max_sent_ = -1;
+  // Frames handed out without a PTS jump between them: lowest and highest
+  // PTS. The front one holds the picture on screen, as far as reported.
+  struct Stretch {
+    int64_t first, last;
+    bool has(int64_t pts) const;
+  };
+  static constexpr size_t kMaxStretches = 64;  // a broken stream: drop the oldest
+  std::deque<Stretch> stretches_;
 
   bool    have_report_ = false;
   int64_t rep_pts_ = 0;

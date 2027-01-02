@@ -329,7 +329,8 @@ cmake -S . -B build-asan -G Ninja -DVDRFE_SANITIZE=ON && cmake --build build-asa
   generated HD/SD test channels (the HD one with open GOPs like
   broadcasts), draws an OSD menu and reacts to keys. It checks the
   handshake, keys, video after channel switches, audio track following,
-  OSD pixels, the menu after a reconnect; fast forward/rewind (pictures
+  OSD pixels, the menu after a reconnect, a server that vanishes (needs
+  user namespaces, skipped without them); fast forward/rewind (pictures
   shown, the reported position follows them, replay resumes there, also
   when rewinding into the start while the last pictures trickle in); still
   pictures after jumps in a paused replay (keys 1/3) and Play from there;
@@ -353,10 +354,11 @@ cmake -S . -B build-asan -G Ninja -DVDRFE_SANITIZE=ON && cmake --build build-asa
   play, how far VDR reads ahead in a radio replay, live TV through the
   iptv plugin (channel switches, joining a running channel), cutting marks
   (key 9 and Play with "Pause at last mark"), still pictures after a skip
-  while paused, jumps, an old PES recording (`ts2pes.py`), fast forward
+  while paused, jumps, cuts ("Skip edited parts"), an old PES recording (`ts2pes.py`), fast forward
   through pictures in two PES (`split_slices.py`, as interlaced HD in
   fields), a client joining a paused replay, the OSD of a client
-  connecting while a menu is open, `--clock-client`, and vdr-fbfe
+  connecting while a menu is open, `--clock-client`, connections that are
+  reset, say nothing or send keys under ever new remote names, and vdr-fbfe
   (headless, vdr-sxfe's protocol code) alone and next to vdr-mpvfe.
   `soak` (only when named, `VDRFE_SOAK_MIN`, default 10) zaps, replays and
   opens menus with two clients and checks that they stay connected and

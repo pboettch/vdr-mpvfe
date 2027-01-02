@@ -311,7 +311,7 @@ int cMpvfeDevice::PlayTs(const uchar *Data, int Length, bool VideoOnly)
     if (TsHasPayload(Data) && TsPayloadOffset(Data) < TS_SIZE &&
         (pid == PATPID || PatPmtParser()->IsPmtPid(pid))) {
       // PAT/PMT: to the clients, and kept for clients that connect later.
-      server_.SetHeader(Data, TS_SIZE, pid == PATPID);
+      server_.SetHeader(Data, pid == PATPID);
       Batch(Data);
       FlushBatch();
       int patv, pmtv;

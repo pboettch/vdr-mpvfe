@@ -55,6 +55,9 @@ private:
   void on_packet(const uint8_t *pkt);
   void parse_pmt(const std::vector<uint8_t> &pkts);
 
+  // A section has up to 1 KB, 6 packets; more with adaptation fields.
+  static constexpr size_t kMaxPmtPackets = 32;
+
   std::vector<uint8_t> pat_;
   std::vector<uint8_t> pmt_;      // complete PMT section packets
   std::vector<uint8_t> pmt_acc_;  // PMT being collected

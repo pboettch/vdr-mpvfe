@@ -130,6 +130,28 @@ std::vector<uint8_t> raw_pes(uint8_t sid, int64_t pts, size_t n)
 
 } // namespace
 
+TEST(retime_pes_header_cut_at_the_end)
+{
+  // A data frame can end anywhere in a PES header. Each in a buffer of its
+  // own size: the sanitizer build sees a read past its end.
+  auto whole = raw_pes(0xe0, 900000, 10);
+  for (size_t n = 1; n < 14; n++) {
+    TsRetimer r;
+    r.start(-1, 3600);
+    std::vector<uint8_t> cut(whole.begin(), whole.begin() + n);
+    std::vector<uint8_t> unbounded = cut;
+    if (n >= 6)
+      unbounded[4] = unbounded[5] = 0;
+    cut.shrink_to_fit();
+    unbounded.shrink_to_fit();
+    r.process_pes(cut.data(), cut.size());
+    CHECK(cut == std::vector<uint8_t>(whole.begin(), whole.begin() + n));
+    r.start(-1, 3600);
+    r.process_pes(unbounded.data(), unbounded.size());
+    CHECK_EQ(r.pictures(), size_t(0));
+  }
+}
+
 TEST(retime_pes_stream)
 {
   TsRetimer r;

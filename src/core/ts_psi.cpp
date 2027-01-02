@@ -160,7 +160,10 @@ void TsPsiCache::on_packet(const uint8_t *pkt)
       }
       pmt_acc_.assign(pkt, pkt + kTsPacketSize);
     } else if (!pmt_acc_.empty()) {
-      pmt_acc_.insert(pmt_acc_.end(), pkt, pkt + kTsPacketSize);
+      if (pmt_acc_.size() < kMaxPmtPackets * kTsPacketSize)
+        pmt_acc_.insert(pmt_acc_.end(), pkt, pkt + kTsPacketSize);
+      else
+        pmt_acc_.clear();  // no PMT: wait for the next one to start
     }
     // single packet PMT (the common case): complete right away
     if (pusi) {

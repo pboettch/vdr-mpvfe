@@ -24,7 +24,7 @@ bool Connection::open(const std::string &host, int port, std::string &error)
   if (!ctrl_.connect(host, port, 3000, error))
     return false;
   ctrl_.set_recv_buffer(128 * 1024);
-  ctrl_.set_keepalive(true);
+  ctrl_.detect_dead_peer();
   if (!ctrl_.send_all("CONTROL\r\n", 9)) {
     error = "control channel write failed";
     return false;
@@ -73,6 +73,7 @@ bool Connection::open(const std::string &host, int port, std::string &error)
   if (!data_.connect(host, port, 3000, error))
     return false;
   data_.set_recv_buffer(512 * 1024);
+  data_.detect_dead_peer();
   char req[128];
   std::snprintf(req, sizeof(req), "DATA %d 0x%x:%u %u.%u.%u.%u\r\n", client_id_, ip,
                 unsigned(cport), (ip >> 24) & 0xff, (ip >> 16) & 0xff, (ip >> 8) & 0xff,
