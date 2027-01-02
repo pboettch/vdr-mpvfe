@@ -356,7 +356,8 @@ cmake -S . -B build-asan -G Ninja -DVDRFE_SANITIZE=ON && cmake --build build-asa
   while paused, jumps, cuts ("Skip edited parts"), an old PES recording (`ts2pes.py`), fast forward
   through pictures in two PES (`split_slices.py`, as interlaced HD in
   fields), a client joining a paused replay, the OSD of a client
-  connecting while a menu is open, `--clock-client`, and vdr-fbfe
+  connecting while a menu is open, `--clock-client`, connections that are
+  reset, say nothing or send keys under ever new remote names, and vdr-fbfe
   (headless, vdr-sxfe's protocol code) alone and next to vdr-mpvfe.
   `soak` (only when named, `VDRFE_SOAK_MIN`, default 10) zaps, replays and
   opens menus with two clients and checks that they stay connected and

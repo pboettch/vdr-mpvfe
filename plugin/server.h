@@ -169,6 +169,7 @@ private:
   std::condition_variable cv_;
   std::vector<std::unique_ptr<Client>> clients_;  // index = client id
   std::vector<Pending> pending_;                  // oldest first
+  int remotes_ = 0;              // cRemote objects made for clients' keys
   int64_t accept_after_us_ = 0;  // no descriptors left: not before this
   StreamHeader header_;
   std::map<std::string, std::string> state_;

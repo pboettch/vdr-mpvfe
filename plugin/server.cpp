@@ -52,6 +52,9 @@ constexpr size_t kMaxPending = 16;
 // A client that never opens its data connection takes one of the client
 // slots; clients open it right after the greeting.
 constexpr int64_t kNoDataUs = 30 * 1000000;
+// Remote names clients may use in "KEY <remote> <key>" (XKeySym, KBD, LIRC
+// and the like). VDR keeps a remote until it ends.
+constexpr int kMaxRemotes = 16;
 // The protocol version clients check for (vdr-sxfe warns on a mismatch).
 constexpr const char *kProtocolName = "xineliboutput-2.3.0";
 constexpr uint8_t kStreamVdr = 0x00, kStreamControl = 0xff;
@@ -1010,8 +1013,17 @@ void cServer::HandleKey(const std::string &arg)
   for (cRemote *r = Remotes.First(); r; r = Remotes.Next(r))
     if (!strcmp(r->Name(), first.c_str()))
       remote = static_cast<cNetRemote *>(r);  // only Put() of cRemote is used
-  if (!remote)
-    remote = new cNetRemote(first.c_str());
+  if (!remote) {
+    if (remotes_ >= kMaxRemotes) {
+      if (remotes_ == kMaxRemotes) {
+        remotes_++;  // logged once
+        esyslog("mpvfe: more than %d remote names, keys of others ignored", kMaxRemotes);
+      }
+      return;
+    }
+    remotes_++;
+    remote = new cNetRemote(first.c_str());  // in VDR's Remotes, which deletes it
+  }
   if (!remote->PutCode(key.c_str(), repeat, release)) {
     if (first == "KBD") {
       uint64_t v = strtoull(key.c_str(), nullptr, 16);

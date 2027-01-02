@@ -51,6 +51,8 @@ mpvfe server plugin (experimental, replaces xineliboutput's server side):
 * connections that say nothing are closed after 10 s (16 at most), a
   client without a data connection after 30 s: they could use up VDR's
   open files
+* clients can use 16 remote names for their keys: VDR kept every new one
+  until it ended
 * a client connecting while a menu is open gets all of it
 * smooth fast forward/rewind with interlaced HD coded as fields (PAFF)
 * a client joining a paused replay plays on after Play

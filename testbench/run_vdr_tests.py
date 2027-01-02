@@ -68,6 +68,7 @@ KNOWN_BY_PLUGIN = {"xineliboutput": {
                       "client that shows no picture",
     "data_reset": "not checked: a fault of the mpvfe plugin",
     "idle_connections": "not checked: as data_reset",
+    "remote_names": "not checked: as data_reset",
     "still_skip_sd": "as progress_sd: VDR skips from the frame it takes as shown, far ahead",
     "still_skip_hd": "as progress_hd: VDR skips from the frame it takes as shown, ahead",
     "jump_hd": "as progress_hd: VDR jumps from the frame it takes as shown, ahead",
@@ -918,6 +919,35 @@ def fds_max(pid):
     return max(int(f) for f in os.listdir("/proc/%d/fd" % pid))
 
 
+def check_remote_names(client, work):
+    """Keys under ever new remote names ("KEY <remote> <key>"): the mpvfe
+    plugin made a cRemote of each, which VDR keeps until it ends."""
+    check = "remote_names"
+    if PLUGIN != "mpvfe":
+        return fail(check, "not checked with this plugin")
+    pid = vdr_pid(work)
+    ctrl, cid = open_control()
+
+    def send(first, n):
+        for i in range(first, first + n):
+            ctrl.sendall(b"KEY %06d%s none\r\n" % (i, b"x" * 3000))
+        # answered once all lines before it are handled
+        ctrl.sendall(b"PIPE OPEN\r\n")
+        buf = b""
+        while b"PIPE: " not in buf:
+            buf += ctrl.recv(4096)
+
+    ctrl.settimeout(60)
+    send(0, 100)
+    before = rss_kb(pid)
+    send(100, 10000)  # 30 MB of names
+    grown = rss_kb(pid) - before
+    ctrl.close()
+    if grown > 5000:
+        return fail(check, "10000 remote names: VDR grew by %d kB" % grown)
+    ok(check, "10000 remote names: VDR grew by %d kB" % grown)
+
+
 def check_fastfwd_fields(client, work, rec, check):
     """Fast forward through pictures in two PES each (interlaced HD coded
     as fields): a steady flow of whole pictures, none the decoder rejects,
@@ -1268,6 +1298,7 @@ CHECKS = {
     "frozen_other_hd": lambda c, w: check_frozen_client(c, w, "HD", "frozen_other_hd", False),
     "data_reset": check_data_reset,
     "idle_connections": check_idle_connections,
+    "remote_names": check_remote_names,
     "stuck_clock_hd": lambda c, w: check_stuck_clock(c, w, "HD", "stuck_clock_hd"),
     "soak": check_soak,
 }

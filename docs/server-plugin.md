@@ -60,7 +60,8 @@ In:
   forward/rewind, slow motion), still pictures, jumps, cutting marks
 * audio track selection, Dolby passthrough (the client decides)
 * OSD: palette and true-color skins (as today: RLE/HDMV, ARGB)
-* keys from the frontend (`cRemote`), as xineliboutput's `XKeySym` and
+* keys from the frontend (`cRemote`, 16 names at most: VDR keeps each until
+  it ends), as xineliboutput's `XKeySym` and
   direct key names
 * discovery on the LAN, `allowed_hosts.conf`-style access control
 * VDR 2.6 and 2.8
