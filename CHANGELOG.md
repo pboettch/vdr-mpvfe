@@ -25,6 +25,8 @@ Client (`vdr-mpvfe`), for a stock xineliboutput server (VDR 2.6, 2.8):
   and a stream replaced before it had data no longer ends as a failed file
   (mpv closed the audio output; with passthrough on PipeWire the new one
   could stand)
+* live TV stays on hardware decoding after a channel change; mpv changed to
+  software decoding when the stream started between two keyframes
 * OSD sizes from the server are limited (4096x4096 pixels): a broken server
   could make the client run out of memory
 * a client connecting while a palette OSD is drawn no longer gets a half

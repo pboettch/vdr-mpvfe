@@ -114,6 +114,7 @@ private:
   ShownStream stream_;                  // restart_stream's stream: shown yet?
   std::atomic<uint64_t> loaded_gen_{0};  // generation of the last loadfile
   bool   loadfile_index_ = true;      // mpv >= 0.38 loadfile syntax
+  const char *hwdec_fallback_opt_ = "hwdec-software-fallback";  // mpv >= 0.40 name
   bool   live_  = false;
   bool   volume_mute_ = false;
   double sync_speed_ = 1.0;  // live drift compensation
