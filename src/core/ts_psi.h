@@ -47,6 +47,9 @@ public:
   // Audio PID that carried data most recently (-1 if none). VDR forwards
   // only the selected audio track although the PMT lists all of them.
   int active_audio_pid() const { return active_audio_pid_; }
+  // A new stream starts: its audio track is known again from its first
+  // audio packet (PAT/PMT stay, a seek repeats them).
+  void forget_active_audio() { active_audio_pid_ = -1; }
 
 private:
   void on_packet(const uint8_t *pkt);

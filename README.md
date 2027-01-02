@@ -125,7 +125,12 @@ what an output takes. mpv's own PipeWire output stalls with passthrough,
 so `--passthrough` uses PulseAudio (PipeWire's PulseAudio server is fine)
 unless `--ao` names another output. Fast forward/rewind keeps AC-3 and
 E-AC-3 outputs open with silence; with a DTS or TrueHD track the output is
-closed and reopened, which can stall on PipeWire.
+closed and reopened, which can stall on PipeWire. A new stream starts on
+VDR's audio track, and mpv keeps its output across a stream that is
+replaced before it has data. If a passthrough output still stands after a
+channel or recording change (PipeWire), suspending the sink
+for a moment starts it again: `pactl suspend-sink SINK 1`, then
+`pactl suspend-sink SINK 0`.
 
 ## Building
 
@@ -331,7 +336,9 @@ cmake -S . -B build-asan -G Ninja -DVDRFE_SANITIZE=ON && cmake --build build-asa
   Play up to the last cut mark with VDR 2.8 polling, data behind the
   control lines and a 40 ms round trip; the mpvfe plugin's CLOCK
   extension (`--ext`); `--passthrough` (E-AC-3 as IEC 61937 bursts, kept
-  open through trick play); and on Xvfb that the mouse pointer hides in
+  open through trick play, no track switch when the next channel lists
+  its Dolby track elsewhere, one output through Stop and a channel switch
+  right after it); and on Xvfb that the mouse pointer hides in
   fullscreen. Needs Python 3, Pillow and ffmpeg; Xvfb for the pointer
   check (skipped without it).
 * real VDR in a container (podman or docker; not part of `ctest`):

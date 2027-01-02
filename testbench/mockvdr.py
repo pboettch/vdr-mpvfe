@@ -146,6 +146,7 @@ class Channel:
             self.data = f.read()
         self.data = self.data[:len(self.data) // 188 * 188]
         self.audio_pids = []
+        self.dolby_pids = set()  # AC-3 and E-AC-3
         self.video_pid = None
         self.header = b""
         self._scan()
@@ -173,8 +174,15 @@ class Channel:
                     st = pkt[q]
                     epid = ((pkt[q + 1] & 0x1f) << 8) | pkt[q + 2]
                     eil = ((pkt[q + 3] & 0x0f) << 8) | pkt[q + 4]
+                    descs = pkt[q + 5:q + 5 + eil]
+                    tags = set()
+                    while len(descs) >= 2:
+                        tags.add(descs[0])
+                        descs = descs[2 + descs[1]:]
                     if st in (0x03, 0x04, 0x0f, 0x11, 0x81, 0x87, 0x06):
                         self.audio_pids.append(epid)
+                        if st in (0x81, 0x87) or tags & {0x6a, 0x7a}:
+                            self.dolby_pids.add(epid)
                     elif st in (0x01, 0x02, 0x1b, 0x24) and self.video_pid is None:
                         self.video_pid = epid
                     q += 5 + eil
@@ -243,6 +251,7 @@ class MockVdr:
         self.channels = [Channel(p, i + 1) for i, p in enumerate(args.media)]
         self.cur = 0
         self.audio_idx = 0
+        self.pick_dolby()
         self.clients = {}
         self.next_id = 0
         self.lock = threading.RLock()
@@ -301,6 +310,8 @@ class MockVdr:
         self.still = False        # pmStill: one picture shown (paused + skip)
         self.still_idx = 0
         self.burst = 0.0          # seconds to send at once (read-ahead)
+        self.hold_until = 0.0     # no stream data before this time (Stop)
+        self.header_due = False   # PAT/PMT held back with the data
         # after Empty() VDR's first frame reaches the client only together
         # with the next one (seen with Play at the last cut mark, VDR 2.8.4):
         # the first chunk after Play from a still waits for the second
@@ -577,13 +588,17 @@ class MockVdr:
                         self.trick_idx = nxt
                     data = b""
                     wait = 0.25
-                elif self.paused or self.still:
+                elif self.paused or self.still or time.monotonic() < self.hold_until:
                     data = b""
                     wait = 0.02
                 else:
                     if self.burst:
                         t_next = time.monotonic() - self.burst
                         self.burst = 0.0
+                    if self.header_due:
+                        self.header_due = False
+                        self.send_data(self.pos, ch.header)
+                        self.pos += len(ch.header)
                     offset = self.offset
                     if (self.mark and self.cur == 0 and not self.mark_armed and
                             offset >= self.mark[1] - PLAYER_BUF):
@@ -635,14 +650,40 @@ class MockVdr:
             elif delay < -1 - self.args.read_ahead:
                 t_next = time.monotonic()
 
+    def pick_dolby(self):
+        """--dolby: VDR with "Use Dolby Digital" selects the channel's AC-3
+        or E-AC-3 track, wherever the PMT lists it."""
+        ch = self.channels[self.cur]
+        if self.args.dolby:
+            for i, pid in enumerate(ch.audio_pids):
+                if pid in ch.dolby_pids:
+                    self.audio_idx = i
+                    break
+
+    def stop_replay(self):
+        """Stop: VDR ends the replay and starts live TV (a flush and the
+        channel's PAT/PMT); its first stream data takes about a second
+        (TV client: the next DISCARD 0.3 s later, data 0.9 s after it)."""
+        with self.lock:
+            ch = self.channels[self.cur]
+            self.hold_until = time.monotonic() + 1.2
+            self.clear()
+            self.send_data(self.pos, ch.header)
+            self.pos += len(ch.header)
+        self.event("stop")
+
     def switch_channel(self, delta):
         with self.lock:
             self.cur = (self.cur + delta) % len(self.channels)
             self._switched = True
             ch = self.channels[self.cur]
+            self.pick_dolby()
             self.clear()
-            self.send_data(self.pos, ch.header)
-            self.pos += len(ch.header)
+            if time.monotonic() < self.hold_until:
+                self.header_due = True  # with the first data, after the hold
+            else:
+                self.send_data(self.pos, ch.header)
+                self.pos += len(ch.header)
         self.event("channel", number=ch.number, name=ch.name)
         self.info_until = time.time() + 3
         self.refresh_osd()
@@ -660,6 +701,7 @@ class MockVdr:
         "XKeySym XF86AudioForward": "FastFwd", "FastFwd": "FastFwd",
         "XKeySym XF86AudioRewind": "FastRew", "FastRew": "FastRew",
         "XKeySym XF86AudioPlay": "Play", "Play": "Play",
+        "XKeySym XF86AudioStop": "Stop", "Stop": "Stop",
         "XKeySym 1": "1", "1": "1", "XKeySym 3": "3", "3": "3",
         "XKeySym F2": "Green", "Green": "Green", "XKeySym F3": "Yellow", "Yellow": "Yellow",
         "XKeySym 9": "9", "9": "9",
@@ -689,6 +731,8 @@ class MockVdr:
             self.menu_open = item != 4 and self.menu_open
             [lambda: self.switch_channel(1), lambda: self.switch_channel(-1),
              self.toggle_pause, self.next_audio, lambda: None][item]()
+        elif k == "Stop":
+            self.in_main(self.stop_replay)
         elif k == "Channel+":
             self.switch_channel(1)
         elif k == "Channel-":
@@ -1108,6 +1152,9 @@ def main():
     ap.add_argument("--ext", action="store_true",
                     help="offer the mpvfe plugin's CLOCK extension and answer position "
                          "requests from the client's reports instead of GETSTC")
+    ap.add_argument("--dolby", action="store_true",
+                    help="select a channel's AC-3/E-AC-3 track on a channel switch, as VDR "
+                         "does with 'Use Dolby Digital'")
     ap.add_argument("--skip", type=float, default=15.0,
                     help="skip distance of keys 1/3 and Green/Yellow in seconds")
     args = ap.parse_args()

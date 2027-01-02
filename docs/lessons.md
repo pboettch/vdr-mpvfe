@@ -329,6 +329,27 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   format, the ALSA device stayed PREPARED (never started), and `time-pos` stood with 1 s in
   the demuxer cache; without `--passthrough` the same replay played. Same family as
   "Reopening a passthrough stream on an idle PipeWire sink stalls", not yet repeated alone.
+- **Passthrough stood after Stop -> live TV** (same TrueNAS client, one client connected,
+  2027-01-01): in three of three runs mpv closed its output around the `loadfile` of the
+  live stream and opened a new one 0.7 s later, just after the client switched to VDR's AC-3
+  track; ALSA PREPARED, `time-pos` still. Suspending the sink for 0.1 s (`pactl
+  suspend-sink <sink> 1`, then `0`) started it within 1.5 s, twice; the TV app now does that
+  whenever a passthrough stream starts. `pactl list sink-inputs` does not list the
+  undecoded stream there. A `-vv` run of the same sequence showed the client's part: the live
+  stream started on the recording's track number (an MP3 track without data), and the AC-3
+  track was selected 0.1 s later (next entry). That run kept one output and played, so what
+  made mpv reopen in the stalled runs is not proven.
+  With that fixed (the track chosen before decoders exist), Stop alone kept one output, but
+  Stop and a channel 0.3 s later still stalled: the stream of the Stop had only a few bytes
+  when the next DISCARD came, mpv read end-of-file while probing it ("Failed to recognize
+  file format"), went idle, and closed the output; the channel's first data came 0.9 s later
+  and mpv opened a new output, which stood. Stalled in all five such changes of that run.
+- **A stream replaced before mpv opened it must not end**: its reader waits until the next
+  `loadfile` cancels it (the stream callback's `cancel_fn`); mpv then aborts the open ("Opening
+  failed or was aborted") and goes straight to the next file, with the output kept. Only a
+  stream mpv has opened (its `on_preloaded` hook ran) ends at once on a restart, so that
+  `keep-open` shows its last picture. The mock reproduces it with Stop (`stop_replay`: PAT/PMT,
+  then no data for 1.2 s, also for a channel switched to meanwhile).
 
 ## mpv, libmpv and ffmpeg
 
@@ -420,6 +441,17 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   a file without one). It keeps it across `loadfile` when the next file's track has the same
   output format (default `gapless-audio=weak`). The old `aid=no` for I-frame trick play
   therefore closed and reopened the passthrough stream on every fast forward / rewind.
+- **mpv starts a new file on the previous file's track number** (mpv 0.40): selecting a
+  track at runtime also sets the `aid` option, so the next `loadfile` picks the same number.
+  Tracks are numbered in PMT order, and VDR sends data only for its selected track, so after
+  a recording -> live or channel change that number can be a track without data (3sat HD:
+  the recording's AC-3 track 2 became an MP3 track). The client used to switch to VDR's track
+  when its first packet arrived, 0.1 s into the new stream (and first applied the old
+  stream's PID). Now it holds mpv's `on_preloaded` hook, which runs after the tracks are
+  known and before decoders and the audio output are set up, until the session reports the
+  new stream's audio PID (at most 0.5 s), and selects it there: mpv opens the right decoder
+  at once, with no track switch. Not for I-frame trick play (no audio of its own) or PES.
+  The session reports the PID again for every stream, not only on a change.
 - **xine never closed its output in trick play**: xineliboutput's `set_trick_speed` only
   changes the speed of the same xine stream, xine's audio_out drops audio at non-normal
   speed ("silent trick") with the driver open, and its PulseAudio output corks on pause and
