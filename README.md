@@ -329,7 +329,8 @@ cmake -S . -B build-asan -G Ninja -DVDRFE_SANITIZE=ON && cmake --build build-asa
   generated HD/SD test channels (the HD one with open GOPs like
   broadcasts), draws an OSD menu and reacts to keys. It checks the
   handshake, keys, video after channel switches, audio track following,
-  OSD pixels, the menu after a reconnect; fast forward/rewind (pictures
+  OSD pixels, the menu after a reconnect, a server that vanishes (needs
+  user namespaces, skipped without them); fast forward/rewind (pictures
   shown, the reported position follows them, replay resumes there, also
   when rewinding into the start while the last pictures trickle in); still
   pictures after jumps in a paused replay (keys 1/3) and Play from there;

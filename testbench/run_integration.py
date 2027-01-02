@@ -541,6 +541,62 @@ def check_osd_reconnect(client, media, work, ext=True):
     print("%s: the menu is back after reconnecting" % name)
 
 
+def check_dead_server(client, media, work):
+    """The server vanishes without closing the connections (power cut, cable
+    pulled): the client notices within half a minute and can reconnect.
+    With the system's keepalive of 2 h it showed its last picture that
+    long (xineliboutput: the client sends nothing), or for about 15 min
+    (mpvfe: its CLOCK lines go unanswered). Cutting the line needs a
+    network namespace of our own; skipped without one."""
+    enter = ["unshare", "-rn", "sh", "-c", 'ip link set lo up && exec "$@"', "sh"]
+    try:
+        if subprocess.call(enter + ["true"], stderr=subprocess.DEVNULL):
+            raise OSError
+    except OSError:
+        print("dead-server: skipped (no network namespace)")
+        return
+    rc = subprocess.call(enter + [sys.executable, "-I", os.path.abspath(__file__),
+                                  "--dead-server", client, media, work])
+    if rc:
+        sys.exit(rc)
+
+
+def dead_server(client, media, work):
+    """check_dead_server() in its namespace: two servers, one cut."""
+    runs, mocks = {}, []
+    for name, extra in (("dead-server", ()), ("dead-server-ext", ("--ext",))):
+        mock, port, _ = start_mock(media, work, name, extra)
+        mocks.append(mock)
+        log = os.path.join(work, name + "-client.log")
+        runs[name] = (log, subprocess.Popen(
+            [client, "127.0.0.1:" + port, "--vo=null", "--ao=null", "-vv", "--no-reconnect",
+             "--exit-after", "60"], stdout=open(log, "w"), stderr=subprocess.STDOUT))
+    try:
+        time.sleep(5)
+        early = [n for n, (_, p) in runs.items() if p.poll() is not None]
+        if early:
+            fail("dead-server: %s ended before the cut" % early)
+        subprocess.check_call(["ip", "link", "set", "lo", "down"])
+        t0 = time.time()
+        for name, (log, p) in runs.items():
+            global CLIENT_LOG
+            CLIENT_LOG = log
+            try:
+                p.wait(timeout=max(0.1, t0 + 35 - time.time()))
+            except subprocess.TimeoutExpired:
+                fail("%s: still connected 35 s after the server vanished" % name)
+            took = time.time() - t0
+            if "connection lost" not in open(log, errors="replace").read():
+                fail("%s: the client did not report a lost connection" % name)
+            if took < 10:
+                fail("%s: the client gave up after only %.0f s" % (name, took))
+            print("%s: ok (lost connection noticed within %.0f s)" % (name, took))
+    finally:
+        for p in mocks + [p for _, p in runs.values()]:
+            p.kill()
+            p.wait()
+
+
 def check_cursor_hidden(client, media, work):
     """Fullscreen on an X server (Xvfb): the mouse pointer disappears after
     cursor-autohide (1 s) like in mpv. Skipped without Xvfb."""
@@ -571,6 +627,8 @@ def check_cursor_hidden(client, media, work):
 
 
 def main():
+    if sys.argv[1:2] == ["--dead-server"]:
+        return dead_server(*sys.argv[2:])
     if len(sys.argv) < 2:
         print(__doc__)
         sys.exit(2)
@@ -730,6 +788,7 @@ def main():
     check_mark_jump_last_mark(client, media, work, slow=True, ext=True)
     check_cursor_hidden(client, media, work)
     check_osd_reconnect(client, media, work)
+    check_dead_server(client, media, work)
     check_escape(client, media, work, hotkeys=True)
     check_escape(client, media, work, hotkeys=False)
 

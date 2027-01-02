@@ -27,6 +27,8 @@ Client (`vdr-mpvfe`), for a stock xineliboutput server (VDR 2.6, 2.8):
   could stand)
 * OSD sizes from the server are limited (4096x4096 pixels): a broken server
   could make the client run out of memory
+* a server that vanishes (power cut, cable pulled) is noticed after about
+  20 s and the client reconnects; it showed its last picture for up to 2 h
 * reconnect, LAN discovery; Linux, Windows and macOS builds
 * macOS: the video window opens (Cocoa event loop on the main thread;
   after a patch by stegro)

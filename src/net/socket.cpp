@@ -224,10 +224,29 @@ void TcpSocket::set_recv_buffer(int bytes)
   setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char *>(&bytes), sizeof(bytes));
 }
 
-void TcpSocket::set_keepalive(bool on)
+void TcpSocket::detect_dead_peer()
 {
-  int v = on;
-  setsockopt(fd_, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<const char *>(&v), sizeof(v));
+  auto set = [this](int level, int name, int v) {
+    setsockopt(fd_, level, name, reinterpret_cast<const char *>(&v), sizeof(v));
+  };
+  // Probes after 10 s of silence, 4 of them 3 s apart; the system's defaults
+  // are 2 h and then 11 min. There are none while something sent is not
+  // acknowledged (CLOCK lines: repeated for about 15 min), but on the data
+  // connection the client sends nothing.
+  constexpr int kIdle = 10, kInterval = 3, kProbes = 4;
+  static_assert(kIdle + kInterval * kProbes == kDeadPeerSecs, "see socket.h");
+  set(SOL_SOCKET, SO_KEEPALIVE, 1);
+#if defined(TCP_KEEPIDLE)
+  set(IPPROTO_TCP, TCP_KEEPIDLE, kIdle);
+#elif defined(TCP_KEEPALIVE)  // macOS
+  set(IPPROTO_TCP, TCP_KEEPALIVE, kIdle);
+#endif
+#ifdef TCP_KEEPINTVL
+  set(IPPROTO_TCP, TCP_KEEPINTVL, kInterval);
+#endif
+#ifdef TCP_KEEPCNT
+  set(IPPROTO_TCP, TCP_KEEPCNT, kProbes);
+#endif
 }
 
 bool TcpSocket::local_ipv4(uint32_t &addr, uint16_t &port) const

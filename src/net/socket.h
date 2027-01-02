@@ -40,7 +40,10 @@ public:
 
   void set_nodelay(bool on);
   void set_recv_buffer(int bytes);
-  void set_keepalive(bool on);
+  // Notice a peer that vanished without closing the connection (power cut,
+  // cable pulled): recv() fails then, within kDeadPeerSecs.
+  static constexpr int kDeadPeerSecs = 22;
+  void detect_dead_peer();
 
   // IPv4 address/port of the local end (host byte order address).
   bool local_ipv4(uint32_t &addr, uint16_t &port) const;

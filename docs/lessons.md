@@ -535,6 +535,12 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   empty include and link flags, and the build fails on `mpv/client.h`. CMake uses the
   pkg-config result only when it has libraries, else it searches `/opt/homebrew` and
   `/usr/local`.
+- **A server that vanishes leaves the connections open**: without keepalive settings of its
+  own the client showed its last picture for 2 h (system default), or about 15 min when it had
+  sent something that was never acknowledged (CLOCK lines). Keepalive sends no probes in that
+  second case; the data connection, on which the client never sends, notices it all the same.
+  The integration check `dead-server` cuts the line with `ip link set lo down` in a network
+  namespace (`unshare -rn`, no root needed; Ubuntu 24.04 may forbid it: skipped).
 - **MSG_NOSIGNAL and SIGPIPE on macOS**: older SDKs lack `MSG_NOSIGNAL`; `SO_NOSIGPIPE` on
   the socket is the macOS way to keep a write to a closed connection from raising SIGPIPE.
 - **dylibbundler leaves libmpv with a duplicate LC_RPATH**: it rewrites every rpath to the
