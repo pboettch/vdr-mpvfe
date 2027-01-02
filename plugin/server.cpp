@@ -369,11 +369,15 @@ void cServer::Osd(const std::vector<uint8_t> &argb, const std::vector<uint8_t> &
 int cServer::Rpc(const std::string &cmd, int timeout_ms)
 {
   std::unique_lock<std::mutex> lk(mtx_);
-  bool any = false;
+  bool any = false, answers = false;
   for (auto &c : clients_)
-    any = any || (c && c->ready());
+    if (c && c->ready()) {
+      any = true;
+      answers = answers || !c->silent;
+    }
   if (!any)
     return -1;
+  int64_t asked_us = NowUs();
   int t = token_ = (token_ + 1) & 0xffff;
   results_[t] = {false, -1};
   for (auto &c : clients_)
@@ -382,11 +386,18 @@ int cServer::Rpc(const std::string &cmd, int timeout_ms)
       QueueControlLocked(*c, cmd);
     }
   Wake();
-  cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms), [&] { return results_[t].first; });
+  if (answers)
+    cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms), [&] { return results_[t].first; });
   auto r = results_[t];
   results_.erase(t);
-  if (!r.first)
+  if (!r.first && answers) {
     dsyslog("mpvfe: no reply to %s within %d ms", cmd.c_str(), timeout_ms);
+    // VDR's thread waited for nothing. A client that is only slow sends
+    // something soon (its reply, CLOCK lines) and counts again.
+    for (auto &c : clients_)
+      if (c && c->ready() && c->heard_us < asked_us)
+        c->silent = true;
+  }
   return r.first ? r.second : -1;
 }
 
@@ -875,6 +886,11 @@ void cServer::ReadClient(Client &c)
   }
   if (r < 0)
     return;
+  {
+    std::lock_guard<std::mutex> lk(mtx_);
+    c.heard_us = NowUs();
+    c.silent = false;
+  }
   c.inbuf.append(buf, size_t(r));
   int id = c.id;
   size_t eol;

@@ -75,8 +75,8 @@ public:
   // State for SVDRP "PLUG mpvfe STAT" (debugging and tests).
   std::string Stat();
 
-  // TOKEN + command, wait for RESULT. Returns the result, -1 on timeout or
-  // without clients.
+  // TOKEN + command, wait for RESULT. Returns the result, -1 on timeout,
+  // without clients, or at once if every client is silent.
   int Rpc(const std::string &cmd, int timeout_ms);
   // GETSTC for clients without CLOCK. -1 on timeout.
   int64_t RequestStc(int timeout_ms);
@@ -148,6 +148,10 @@ private:
     // its picture moves again.
     bool clock_stuck = false;
     ReportMotion motion;
+    // It left a request unanswered and has sent nothing since (frozen):
+    // requests go out to it, but VDR does not wait for it again.
+    bool silent = false;
+    int64_t heard_us = 0;       // last time it sent something
     bool ready() const { return ctrl >= 0 && data >= 0 && config_ok && !dead; }
   };
   // A connection that has not said what it is yet.

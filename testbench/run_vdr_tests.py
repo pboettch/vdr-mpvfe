@@ -64,6 +64,7 @@ KNOWN_BY_PLUGIN = {"xineliboutput": {
     "frozen_clock_hd": "not checked: the check is for the mpvfe plugin's closing of a frozen "
                        "client",
     "frozen_other_hd": "as frozen_clock_hd",
+    "frozen_paused_hd": "as frozen_clock_hd",
     "stuck_clock_hd": "not checked: the check is for the mpvfe plugin's handling of a clock "
                       "client that shows no picture",
     "data_reset": "not checked: a fault of the mpvfe plugin",
@@ -666,6 +667,92 @@ def check_frozen_client(client, work, rec, check, freeze_clock):
         else:
             since = None
     ok(check, "replay went on; it stood for %.0f s after the freeze" % stood)
+
+
+class VdrSyslog:
+    """VDR's log messages: it writes them to syslog, which the container
+    does not have (vdr.log holds only what goes to stderr). Opened lazily
+    by the C library, so it can appear while VDR runs. A thread reads:
+    VDR stands still when the socket's short queue is full."""
+
+    def __init__(self):
+        if os.path.exists("/dev/log"):
+            os.unlink("/dev/log")
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.sock.bind("/dev/log")
+        os.chmod("/dev/log", 0o666)
+        self.sock.settimeout(0.2)
+        self.lines = []
+        self.stop = False
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread.start()
+
+    def _read(self):
+        while not self.stop:
+            try:
+                self.lines.append(self.sock.recv(65536).decode(errors="replace"))
+            except socket.timeout:
+                pass
+
+    def count(self, text):
+        """Messages with this text so far."""
+        return sum(text in l for l in list(self.lines))
+
+    def close(self):
+        os.unlink("/dev/log")
+        self.stop = True
+        self.thread.join()
+        self.sock.close()
+
+
+def check_frozen_paused(client, work, rec, check):
+    """The only client freezes (SIGSTOP) while replay is paused, when it is
+    never closed: keys that show another picture do not wait for it every
+    time. VDR's thread stood for 1 s per request, 2 s per picture. Once the
+    client runs again, it is asked again and Play goes on."""
+    if PLUGIN != "mpvfe":
+        return fail(check, "not checked with this plugin")
+    n = recordings()[rec]
+    syslog = VdrSyslog()
+    p, log, _ = run_client(client, work, check, "sleep:1000", 40)
+    time.sleep(2)
+    svdrp.command(["PLAY %d 0:00:20" % n])
+    time.sleep(4)
+    svdrp.command(["HITK Pause"])
+    time.sleep(2)
+
+    def waits():
+        return syslog.count("no reply to ")
+
+    before = waits()
+    p.send_signal(signal.SIGSTOP)
+    for key in "33131":  # the only ones that show a still picture then
+        svdrp.command(["HITK " + key])
+        time.sleep(2.5)
+    frozen = waits() - before
+    p.send_signal(signal.SIGCONT)
+    time.sleep(2)
+    svdrp.command(["HITK 3"])
+    time.sleep(1.5)
+    again = waits() - before - frozen
+    syslog.close()
+    svdrp.command(["HITK Play"])
+    t_play = time.time()
+    p.wait()
+    svdrp.command(["HITK Stop"])
+    after = status_positions(log, since=t_play + 2)
+    if frozen < 1:
+        return fail(check, "VDR asked the frozen client nothing")
+    if frozen > 1:
+        return fail(check, "VDR waited %d times for the frozen client" % frozen)
+    if again:
+        return fail(check, "no answer from the client after it runs again")
+    if len(after) < 3:
+        return fail(check, "no picture after Play")
+    moved, took = after[-1][1] - after[0][1], after[-1][0] - after[0][0]
+    if abs(moved - took) > 1.0:
+        return fail(check, "after Play the picture moved %.1f s in %.1f s" % (moved, took))
+    ok(check, "VDR waited for the frozen client once, then it played on")
 
 
 class StuckClient:
@@ -1296,6 +1383,7 @@ CHECKS = {
     "clock_client": check_clock_client,
     "frozen_clock_hd": lambda c, w: check_frozen_client(c, w, "HD", "frozen_clock_hd", True),
     "frozen_other_hd": lambda c, w: check_frozen_client(c, w, "HD", "frozen_other_hd", False),
+    "frozen_paused_hd": lambda c, w: check_frozen_paused(c, w, "HD", "frozen_paused_hd"),
     "data_reset": check_data_reset,
     "idle_connections": check_idle_connections,
     "remote_names": check_remote_names,

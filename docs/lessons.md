@@ -538,6 +538,12 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   empty include and link flags, and the build fails on `mpv/client.h`. CMake uses the
   pkg-config result only when it has libraries, else it searches `/opt/homebrew` and
   `/usr/local`.
+- **A frozen client holds up VDR's thread.** `SYNC` and `FLUSH` wait up to 1 s for a reply,
+  and a paused client is never closed as stalled: with a stopped client, 5 still pictures in
+  a paused replay made VDR wait 12 times. Now it waits once; the client counts again as soon
+  as it sends anything (bench `frozen_paused_hd`). The container has no syslog, where "no
+  reply to ..." goes: the check binds `/dev/log` itself and reads it in a thread (unread, the
+  socket's short queue blocks VDR).
 - **A server that vanishes leaves the connections open**: without keepalive settings of its
   own the client showed its last picture for 2 h (system default), or about 15 min when it had
   sent something that was never acknowledged (CLOCK lines). Keepalive sends no probes in that
