@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <deque>
+#include <limits>
 
 using namespace mpvfe;
 
@@ -54,6 +55,26 @@ TEST(plugin_clock_extrapolates_and_stops_at_the_last_frame_sent)
   // half speed
   CHECK(c.report(1000, 12 * kSec, 500, 0, kUs));
   CHECK_EQ(c.stc(2 * kUs), 12 * kSec + kSec / 2);
+}
+
+TEST(plugin_clock_survives_impossible_reports)
+{
+  // Values from the network: the sanitizer build sees an overflow.
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+  StreamClock c;
+  c.flush(1000, 0);
+  for (int i = 0; i < 100; i++)
+    c.frame_sent(10 * kSec + i * 3600);
+  for (int64_t age : {kMax, kMin, int64_t(0)})
+    for (int speed : {std::numeric_limits<int>::max(), std::numeric_limits<int>::min(), 1000}) {
+      CHECK(c.report(1000, 10 * kSec, speed, age, 100 * kUs));
+      int64_t pos = c.stc(160 * kUs);
+      CHECK(pos >= 10 * kSec && pos <= 10 * kSec + 99 * 3600);
+      CHECK(c.ahead_ticks(160 * kUs) >= 0);
+    }
+  c.report(1000, kMax, 1000, 0, 100 * kUs);
+  CHECK(c.stc(160 * kUs) >= 0 && c.stc(160 * kUs) <= kPtsMask);
 }
 
 TEST(plugin_clock_drops_reports_of_other_generations)

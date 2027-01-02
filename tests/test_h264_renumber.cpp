@@ -170,6 +170,40 @@ TEST(h264_renumber_counts_rewinding_pictures_upwards)
   CHECK_EQ(es[offs[5] + 20], uint8_t(0x55));
 }
 
+TEST(h264_renumber_rejects_impossible_sps)
+{
+  // log2_max_frame_num, poc type and log2_max_poc_lsb far out of range: as
+  // int plus 4 they overflowed, and a negative one passed the check.
+  for (int field = 0; field < 3; field++)
+    for (uint32_t v : {13u, 0x7ffffffeu, 0x80000000u, 0xfffffff8u}) {
+      BitWriter w;
+      w.u(8, 77); w.u(16, 0x0028); w.ue(0);  // Main profile
+      w.ue(field == 0 ? v : 5);
+      w.ue(field == 1 ? v : 0);
+      w.ue(field == 2 ? v : 4);
+      w.ue(4); w.u(1, 0); w.ue(119); w.ue(33); w.u(1, 0);
+      H264Renumber r;
+      auto es = nal(0x67, w.rbsp());
+      for (auto part : {pps(), slice(true, 3, false, 7)})
+        es.insert(es.end(), part.begin(), part.end());
+      auto before = es;
+      r.process({{es.data(), es.size()}});
+      CHECK_EQ(r.rewritten(), size_t(0));
+      CHECK(es == before);
+    }
+  // a scaling list with an impossible step
+  BitWriter w;
+  w.u(8, 100); w.u(16, 0x0028); w.ue(0);
+  w.ue(1); w.ue(0); w.ue(0); w.u(1, 0);
+  w.u(1, 1); w.u(1, 1);
+  w.ue(0xfffffffdu);  // +2147483647
+  for (int i = 0; i < 40; i++) w.u(8, 0xff);
+  auto es = nal(0x67, w.rbsp());
+  H264Renumber r;
+  r.process({{es.data(), es.size()}});
+  CHECK_EQ(r.rewritten(), size_t(0));
+}
+
 TEST(h264_renumber_needs_parameter_sets_and_keeps_escaping_valid)
 {
   // no SPS/PPS seen: slices are left alone

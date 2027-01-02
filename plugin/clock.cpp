@@ -15,6 +15,9 @@ int64_t pts_diff(int64_t a, int64_t b)
 
 namespace {
 constexpr size_t kMaxSent = 4096;
+// Reports come from the network; nothing real is beyond these.
+constexpr int     kMaxSpeed = 64 * 1000;
+constexpr int64_t kMaxAgeUs = 10 * 1000000;
 }
 
 void StreamClock::flush(uint64_t gen, int64_t now_us)
@@ -100,8 +103,8 @@ bool StreamClock::report(uint64_t gen, int64_t pts, int speed_milli, int64_t age
   have_report_ = true;
   keep_last_ = false;
   rep_pts_ = pts;
-  rep_speed_ = std::max(0, speed_milli);
-  rep_time_us_ = now_us - std::max<int64_t>(0, age_us);
+  rep_speed_ = std::clamp(speed_milli, 0, kMaxSpeed);
+  rep_time_us_ = now_us - std::clamp<int64_t>(age_us, 0, kMaxAgeUs);
   return true;
 }
 
