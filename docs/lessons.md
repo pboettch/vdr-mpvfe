@@ -323,6 +323,13 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   (`ReportMotion`: two reports of one generation with different positions). A client
   frozen after its first picture does not hold PACE: it reports the same position with speed
   1000, and the server extrapolates from each report, so VDR goes on in real time.
+- **"Skip edited parts" does not flush** (VDR 2.8.4 `dvbplayer.c`, also 2.3.3): at a cut VDR
+  only sets `readIndex` to the next begin mark (`CutIn`), so the PTS jump within the stream.
+  PACE compared the highest PTS handed out with the picture shown, took the jump for data
+  handed out ahead and refused VDR until `PaceWatch` ended the hold after 5 s; the client had
+  3 s, so the picture stood for 2.2-2.4 s at every cut of more than 3 s (bench, VDR 2.8.4;
+  none with `--pace=0`). Reception gaps in recordings are the same case. mpv itself plays over
+  the jump ("Reset playback due to audio timestamp reset").
 - **Passthrough after a replay start stood at the first picture** (TrueNAS client, mpv 0.40,
   PipeWire 1.4.2, HDMI, seen once on 2027-01-01): from a live channel with AC-3 passthrough
   to a recording whose AC-3 track passes through too, mpv reopened `ao/pulse` with the same

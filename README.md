@@ -353,7 +353,7 @@ cmake -S . -B build-asan -G Ninja -DVDRFE_SANITIZE=ON && cmake --build build-asa
   play, how far VDR reads ahead in a radio replay, live TV through the
   iptv plugin (channel switches, joining a running channel), cutting marks
   (key 9 and Play with "Pause at last mark"), still pictures after a skip
-  while paused, jumps, an old PES recording (`ts2pes.py`), fast forward
+  while paused, jumps, cuts ("Skip edited parts"), an old PES recording (`ts2pes.py`), fast forward
   through pictures in two PES (`split_slices.py`, as interlaced HD in
   fields), a client joining a paused replay, the OSD of a client
   connecting while a menu is open, `--clock-client`, and vdr-fbfe

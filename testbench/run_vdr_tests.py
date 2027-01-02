@@ -859,6 +859,34 @@ def check_jump(client, work, rec, check):
     ok(check, "jumped %+.1f s, then in real time" % jumped)
 
 
+def check_skip_edited(client, work, rec, check):
+    """"Skip edited parts" on: a replay from 0:00:28 goes from the cut at
+    0:00:40 straight on at 0:01:00. VDR does not flush there, the PTS jump
+    within the stream. The mpvfe plugin took the jump for 20 s of data
+    handed out ahead and held VDR (PACE): the picture stood for 2.3 s."""
+    n = recordings()[rec]
+    p, log, osd = run_client(client, work, check, "sleep:1000", 26)
+    time.sleep(2)
+    svdrp.command(["PLAY %d 0:00:28" % n])
+    p.wait()
+    svdrp.command(["HITK Stop"])
+    pts0 = start_pts(work, rec)
+    pos = [(t, q - pts0) for t, q in status_positions(log)]
+    before = [(t, q) for t, q in pos if 30 <= q <= 38.5]
+    after = [(t, q) for t, q in pos if 63 <= q <= 75]
+    if not before or not after:
+        return fail(check, "no picture before or after the cut: %s" % ["%.1f" % q for _, q in pos])
+    between = [q for _, q in pos if 41 < q < 59]
+    if between:
+        return fail(check, "pictures of the part cut out: %s" % ["%.1f" % q for q in between])
+    (t0, q0), (t1, q1) = before[0], after[-1]
+    lost = (t1 - t0) - (q1 - q0 - 20.0)
+    if abs(lost) > 1.0:
+        return fail(check, "the cut took %.1f s: %s" % (lost, " ".join(
+            "%.1f:%.1f" % (t - t0, q) for t, q in pos if t >= t0)))
+    ok(check, "over the cut in real time (%+.1f s)" % lost)
+
+
 def own_address():
     """The container's address on its network (not loopback)."""
     import socket
@@ -1105,6 +1133,8 @@ CHECKS = {
     "still_skip_sd": lambda c, w: check_still_skip(c, w, "SD", "still_skip_sd"),
     "still_skip_hd": lambda c, w: check_still_skip(c, w, "HD", "still_skip_hd"),
     "jump_hd": lambda c, w: check_jump(c, w, "HD", "jump_hd"),
+    "skip_edited_sd": lambda c, w: check_skip_edited(c, w, "SD", "skip_edited_sd"),
+    "skip_edited_hd": lambda c, w: check_skip_edited(c, w, "HD", "skip_edited_hd"),
     "join_paused_hd": lambda c, w: check_join_paused(c, w, "HD", "join_paused_hd"),
     "fastfwd_fields": lambda c, w: check_fastfwd_fields(c, w, "FIELDS", "fastfwd_fields"),
     "pes_progress": lambda c, w: check_replay_progress(c, w, "PES", "pes_progress", 120.0),
@@ -1131,6 +1161,8 @@ CHECK_SETUP = {
     "still_skip_sd": "AdaptiveSkipInitial = 7",
     "still_skip_hd": "AdaptiveSkipInitial = 7",
     "jump_hd": "SkipSeconds = 30",
+    "skip_edited_sd": "SkipEdited = 1",
+    "skip_edited_hd": "SkipEdited = 1",
 }
 
 

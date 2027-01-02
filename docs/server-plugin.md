@@ -163,6 +163,13 @@ its own queue). Effects:
 * The client buffer can stay as it is; it no longer decides how far VDR
   reads ahead.
 
+The PTS can jump without a flush: "Skip edited parts" goes from a cut to the
+next begin mark within the stream, and recordings have reception gaps.
+The clock keeps the frames handed out as stretches without a jump (a step
+of more than 1 s) and adds up their lengths: the time between two
+stretches is not playing time (bench checks `skip_edited_sd`,
+`skip_edited_hd`).
+
 Live TV is not paced (the broadcast is real time). Trick play is paced by
 pictures: at most 8 I-frames ahead of the one on screen. 4 were too few:
 mpv shows a trick picture only when about 3 more have arrived

@@ -41,6 +41,8 @@ mpvfe server plugin (experimental, replaces xineliboutput's server side):
 * a clock client whose picture does not move (it takes its data but shows
   none) no longer holds replay: after 5 s the plugin takes the clock from
   another client
+* no stop at the cuts of a replay with "Skip edited parts", or at a
+  reception gap: PACE counts playing time, not the jump of the timestamps
 * a client connecting while a menu is open gets all of it
 * smooth fast forward/rewind with interlaced HD coded as fields (PAFF)
 * a client joining a paused replay plays on after Play

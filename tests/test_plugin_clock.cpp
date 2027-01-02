@@ -3,6 +3,9 @@
 #include "minitest.h"
 #include "clock.h"
 
+#include <algorithm>
+#include <deque>
+
 using namespace mpvfe;
 
 namespace {
@@ -73,8 +76,8 @@ TEST(plugin_clock_keeps_the_position_over_a_flush_without_data)
 {
   StreamClock c;
   c.flush(1000, 0);
-  c.frame_sent(10 * kSec);
-  c.frame_sent(20 * kSec);
+  for (int i = 0; i <= 250; i++)
+    c.frame_sent(10 * kSec + i * 3600);
   CHECK(c.report(1000, 10 * kSec, 1000, 0, 0));
   c.flush(2000, 2 * kUs);  // position 12 s at the flush
   CHECK_EQ(c.stc(3 * kUs), 12 * kSec - StreamClock::kBeforeFirst);
@@ -122,6 +125,79 @@ TEST(plugin_clock_pace_in_time)
   c.frame_sent(10 * kSec + 76 * 3600);
   CHECK_EQ(c.max_sent(), 10 * kSec + 80 * 3600);
   CHECK_EQ(c.ahead_ticks(kUs), int64_t(80 * 3600 - kSec));
+}
+
+namespace {
+
+// A replay whose PTS jump once, 6 s after the start, without a flush: VDR
+// hands out 25 fps whenever PACE lets it (3 s ahead), the client plays what
+// it has in real time and reports every 200 ms. Returns the longest time
+// the picture stood, in ms; `ahead_ms`: the most playing time the client
+// held in advance.
+int64_t longest_stop_ms(int64_t jump, int64_t *ahead_ms)
+{
+  StreamClock c;
+  c.flush(1000, 0);
+  std::deque<int64_t> held;  // handed out, not shown yet
+  int64_t pts = 100 * kSec, shown = -1;
+  int sent = 0;
+  int64_t last_shown_us = 0, stop_us = 0;
+  size_t most = 0;
+  for (int64_t now = 0; now < 30 * kUs; now += 5000) {
+    while (c.ahead_ticks(now) < 3 * kSec) {
+      if (sent++ == 150)
+        pts += jump;
+      c.frame_sent(pts & kPtsMask);
+      held.push_back(pts & kPtsMask);
+      pts += 3600;
+    }
+    most = std::max(most, held.size());
+    // lavf completes a picture when the next one starts
+    if (held.size() > 1 && now % 40000 == 0) {
+      shown = held.front();
+      held.pop_front();
+      if (now - last_shown_us > stop_us)
+        stop_us = now - last_shown_us;
+      last_shown_us = now;
+    }
+    if (shown >= 0 && now % 200000 == 0)
+      c.report(1000, shown, 1000, 0, now);
+  }
+  *ahead_ms = int64_t(most) * 40;
+  return std::max(stop_us, 30 * kUs - last_shown_us) / 1000;
+}
+
+} // namespace
+
+TEST(plugin_clock_pace_goes_on_over_a_pts_jump)
+{
+  // "Skip edited parts" or a reception gap: the size of the jump counted as
+  // playing time ahead, and PACE held VDR for 5 s (PaceWatch) while the
+  // client ran dry (real VDR 2.8.4: the picture stood for 2.3 s at a cut).
+  // Backwards nothing was counted until the client passed the old maximum.
+  for (int64_t jump : {2 * kSec, 20 * kSec, 3000 * kSec, -2 * kSec, -5 * kSec, -90 * kSec}) {
+    int64_t ahead = 0;
+    CHECK_EQ(longest_stop_ms(jump, &ahead), int64_t(40));
+    CHECK(ahead >= 3000 && ahead <= 3500);
+  }
+}
+
+TEST(plugin_clock_position_stops_at_a_pts_jump)
+{
+  StreamClock c;
+  c.flush(1000, 0);
+  for (int i = 0; i < 25; i++)
+    c.frame_sent(10 * kSec + i * 3600);
+  for (int i = 0; i < 25; i++)
+    c.frame_sent(60 * kSec + i * 3600);
+  CHECK_EQ(c.ahead_ticks(0), int64_t(2 * 24 * 3600));
+  CHECK(c.report(1000, 10 * kSec + kSec / 2, 1000, 0, 0));
+  // never a time of the part that was skipped
+  CHECK_EQ(c.stc(5 * kUs), 10 * kSec + 24 * 3600);
+  CHECK_EQ(c.ahead_ticks(5 * kUs), int64_t(24 * 3600));
+  CHECK(c.report(1000, 60 * kSec, 1000, 0, 5 * kUs));
+  CHECK_EQ(c.stc(5 * kUs + kUs / 2), 60 * kSec + kSec / 2);
+  CHECK_EQ(c.ahead_ticks(5 * kUs), int64_t(24 * 3600));
 }
 
 TEST(plugin_clock_pace_in_pictures)
