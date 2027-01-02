@@ -10,6 +10,7 @@
 #pragma once
 
 #include "clock.h"
+#include "stream_header.h"
 
 #include <vdr/thread.h>
 #include <vdr/tools.h>
@@ -64,9 +65,9 @@ public:
 
   // Stream data (TS or PES) for every client.
   void Play(const uint8_t *data, size_t len);
-  // PAT/PMT for clients that connect mid-stream (sent first on their
-  // data connection). `reset`: start a new header (PAT).
-  void SetHeader(const uint8_t *data, size_t len, bool reset);
+  // A TS packet of the PAT or a PMT, for clients that connect mid-stream
+  // (sent first on their data connection).
+  void SetHeader(const uint8_t *ts, bool pat);
   void ClearHeader();
 
   uint64_t StreamPos();
@@ -169,7 +170,7 @@ private:
   std::vector<std::unique_ptr<Client>> clients_;  // index = client id
   std::vector<Pending> pending_;                  // oldest first
   int64_t accept_after_us_ = 0;  // no descriptors left: not before this
-  std::vector<uint8_t> header_;
+  StreamHeader header_;
   std::map<std::string, std::string> state_;
   std::vector<std::string> state_order_;
   uint64_t stream_pos_ = 0;

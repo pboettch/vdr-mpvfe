@@ -254,12 +254,13 @@ void cServer::Play(const uint8_t *data, size_t len)
   Wake();
 }
 
-void cServer::SetHeader(const uint8_t *data, size_t len, bool reset)
+void cServer::SetHeader(const uint8_t *ts, bool pat)
 {
   std::lock_guard<std::mutex> lk(mtx_);
-  if (reset)
-    header_.clear();
-  header_.insert(header_.end(), data, data + len);
+  if (pat)
+    header_.pat(ts);
+  else
+    header_.pmt(ts);
 }
 
 void cServer::ClearHeader()
@@ -844,8 +845,9 @@ bool cServer::HandleFirstLine(Pending &p, const std::string &line)
     c.data_out.clear();
     c.data_off = 0;
     c.data_queued = 0;
-    if (!header_.empty())
-      QueueDataLocked(c, 0, kStreamVdr, header_.data(), header_.size());
+    const std::vector<uint8_t> &header = header_.data();
+    if (!header.empty())
+      QueueDataLocked(c, 0, kStreamVdr, header.data(), header.size());
     UpdatePrimaryLocked();
     Wake();
     return true;
