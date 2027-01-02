@@ -29,6 +29,9 @@ the mock server, drives it with scripted key presses and checks the result:
     its picture (CLOCK, named by the last DISCARD), the server asks
     nothing (no GETSTC), and replay resumes after fast forward/rewind at
     the reported picture; the last mark checks again over a slow link
+  * hardware decoding survives the errors before the first keyframe of a
+    live stream: mpv's limit is 100 errors in a row, not 3 (the setting only,
+    a test machine has no hardware decoder that fails); -o overrides it
   * fullscreen on Xvfb: the mouse pointer is hidden after a second
   * Escape closes the client (as vdr-sxfe); with --no-hotkeys it goes to VDR
 
@@ -395,6 +398,31 @@ def check_escape(client, media, work, hotkeys):
         if keys != ["KEY XKeySym Escape"]:
             fail("--no-hotkeys: Escape not sent to the server: %s" % keys)
     print("%s: ok (%.1f s)" % (name, took))
+
+
+def check_hwdec_fallback(client, media, work):
+    """mpv gives hardware decoding up after 3 errors in a row by default, and
+    joining live TV between two keyframes gives one for every picture before
+    the first SPS/PPS (up to 32 measured)."""
+    for extra, want in ([], 100), (["-o", "vd-lavc-software-fallback=5"], 5):
+        mock, port, _ = start_mock(media, work, "hwdec-fallback-%d" % want)
+        try:
+            global CLIENT_LOG
+            CLIENT_LOG = os.path.join(work, "hwdec-fallback-%d-client.log" % want)
+            with open(CLIENT_LOG, "w") as log:
+                rc = subprocess.call([client, "127.0.0.1:" + port, "--vo=null", "--ao=null",
+                                      "-v", "--no-reconnect", "--exit-after", "1"] + extra
+                                     + os.environ.get("VDRFE_ARGS", "").split(),
+                                     stdout=log, stderr=subprocess.STDOUT, timeout=60)
+        finally:
+            mock.terminate()
+            mock.wait()
+        if rc != 0:
+            fail("hwdec fallback: client exit code %d" % rc)
+        got = re.findall(r"software after (\S+) errors", open(CLIENT_LOG, errors="replace").read())
+        if got != [str(want)]:
+            fail("hwdec fallback: software after %s errors in a row, want %d" % (got, want))
+    print("hwdec fallback: ok")
 
 
 def check_still_skip(client, media, work):
@@ -780,6 +808,7 @@ def main():
     check_passthrough(client, media, work)
     check_passthrough_trick(client, media, work)
     check_passthrough_track_order(client, media, work)
+    check_hwdec_fallback(client, media, work)
     check_still_skip(client, media, work)
     check_mark_jump_last_mark(client, media, work)
     check_mark_jump_last_mark(client, media, work, slow=True)

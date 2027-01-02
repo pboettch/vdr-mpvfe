@@ -111,6 +111,14 @@ bool MpvPlayer::init(std::string &error)
   opt("audio-client-name", "vdr-mpvfe");
   opt("rebase-start-time", "no");
   opt("hwdec", opts_.hwdec);
+  // Live TV starts in the middle of a GOP. Every picture before the first
+  // SPS/PPS counts as an error, and mpv gives the hardware up for the whole
+  // stream after 3 in a row. 100 is 2 s at 50 pictures/s. Above 32 a stream
+  // the hardware cannot decode at all starts one GOP later (lessons.md).
+  if (mpv_set_option_string(mpv_, hwdec_fallback_opt_, "100") < 0) {
+    hwdec_fallback_opt_ = "vd-lavc-software-fallback";  // before mpv 0.40
+    opt(hwdec_fallback_opt_, "100");
+  }
   // Fast startup: take stream info from the PMT instead of probing the
   // stream (VDR lists all audio tracks but sends only the selected one,
   // so probing would wait for data that never arrives).
@@ -150,6 +158,10 @@ bool MpvPlayer::init(std::string &error)
   if (char *v = mpv_get_property_string(mpv_, "mpv-version")) {
     loadfile_index_ = loadfile_takes_index(v);
     log(2, std::string(v) + (loadfile_index_ ? "" : ": loadfile without index argument"));
+    mpv_free(v);
+  }
+  if (char *v = mpv_get_property_string(mpv_, hwdec_fallback_opt_)) {
+    log(2, std::string("hardware decoding: software after ") + v + " errors in a row");
     mpv_free(v);
   }
   mpv_observe_property(mpv_, 1, "osd-width", MPV_FORMAT_INT64);

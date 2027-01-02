@@ -377,6 +377,16 @@ that acts on a new finding. The wire format itself is in [protocol.md](protocol.
   this stream"), and playback stops. Per-stream settings go as file-local `loadfile` options
   (`loadfile url replace -1 "opt=val,..."`, mpv ≥ 0.38 syntax; values containing `=` or `,`
   quoted as `%<len>%value`).
+- **Joining live TV between two keyframes made mpv give hardware decoding up** for the whole
+  stream: every picture before the first SPS/PPS is an error ("non-existing PPS 0 referenced",
+  "no frame!"), and after 3 in a row (`hwdec-software-fallback`, `vd-lavc-software-fallback`
+  before mpv 0.40) mpv decodes in software. Measured on live TV with mpv 0.40, ffmpeg 7.1 and
+  an Intel GPU: 5 to 32 errors per channel change. The client sets 100, which is 2 s at 50
+  pictures/s. The cost: mpv keeps the first packets for a retry in software only while the
+  limit is 32 or less, so a stream the hardware cannot decode at all (measured with H.264
+  High 10) loses its first keyframe and starts a GOP later, 2.2 s instead of 1.1 s with 1 s
+  GOPs. With mpv 0.42 and ffmpeg 9.1 the same streams gave no error: reproduce it with the
+  older versions. Recordings start at a keyframe and never had it.
 - **`time-pos` is 0 until the first picture of a new stream is shown.** Answering GETSTC with it
   sends VDR to position 0 (resume point, progress). `MpvPlayer::stc()` returns -1 until
   `MPV_EVENT_PLAYBACK_RESTART`, and the session then repeats the last position it reported.

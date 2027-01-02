@@ -232,7 +232,7 @@ not accepted; the video and audio output are mpv's (`--vo`, `--ao`).
 | `-w`, `--width W`, `-h`, `--height H` | window size (override the size of `-g`) |
 | `--no-border` | window without title bar and frame |
 | `--title TEXT` | window title (default VDR) |
-| `--hwdec MODE` | mpv hardware decoding (`auto-safe` default, `no`, `vaapi`, ...) |
+| `--hwdec MODE` | mpv hardware decoding (`auto-safe` default, `no`, `vaapi`, ...). If the hardware cannot decode a channel's format at all, `no` makes the channel start about a second earlier |
 | `--vo`, `--ao` | mpv video / audio output (`mpv --vo=help`, `mpv --ao=help` list them); mpv's own choice if the named one fails |
 | `--passthrough[=LIST]` | send Dolby / DTS undecoded to the audio output, for a receiver (vdr-sxfe: xine's `pulseaudio_a52_pass_through`). `LIST` of `ac3`, `eac3`, `dts`, `dts-hd`, `truehd`; alone: `ac3`. Uses PulseAudio unless `--ao` is given; pick the device with `-o audio-device=...` |
 | `-k`, `--keys xkeysym\|vdr` | key mode (below) |
