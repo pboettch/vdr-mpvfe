@@ -74,6 +74,8 @@ KNOWN_BY_PLUGIN = {"xineliboutput": {
     "still_skip_sd": "as progress_sd: VDR skips from the frame it takes as shown, far ahead",
     "still_skip_hd": "as progress_hd: VDR skips from the frame it takes as shown, ahead",
     "jump_hd": "as progress_hd: VDR jumps from the frame it takes as shown, ahead",
+    "skip_edited_sd@2.6": "VDR 2.6 with this plugin hands out too little data after the cut: the "
+                          "client runs dry 7 s later, for about 2.5 s",
     "join_paused_hd": "not paced: VDR reads about 20 s ahead of the picture shown, and a "
                       "client joining the paused replay goes on from there",
     "fastfwd_fields": "not paced, about 150 trick pictures a second: some come without their "
